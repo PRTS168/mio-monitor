@@ -1,7 +1,5 @@
 package com.a41probe.monitor.data
 
-import com.a41probe.monitor.ui.theme.DataState
-import com.a41probe.monitor.ui.theme.Priv
 
 /** 单个参数：值 + 单位 + 状态 + 口径说明 */
 data class Param(

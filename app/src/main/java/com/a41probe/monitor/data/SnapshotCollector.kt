@@ -1,7 +1,6 @@
 package com.a41probe.monitor.data
 
 import android.content.Context
-import com.a41probe.monitor.ui.theme.DataState
 
 /**
  * 独立采集器：把"一帧完整 [Snapshot]"的采集与差分状态从 ViewModel 抽出，

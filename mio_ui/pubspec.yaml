@@ -1,0 +1,30 @@
+name: mio_ui
+description: "Mio Monitor embedded Flutter UI built on the unmodified upstream prism_ui library."
+publish_to: 'none'
+version: 2.0.0+100
+
+environment:
+  sdk: '>=3.10.0 <4.0.0'
+  flutter: '>=3.50.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  prism_ui:
+    path: ../third_party/prism_ui
+  collection: ^1.19.1
+  path_parsing: ^1.1.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: false
+  assets:
+    - assets/art/
+    - assets/licenses/
+  module:
+    androidX: true
+    androidPackage: com.a41probe.mio_ui
+    iosBundleIdentifier: com.a41probe.mioUi

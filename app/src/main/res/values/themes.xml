@@ -1,10 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- v0.27.0: 应用主题——启动窗背景与开屏同蓝渐变，冷启动不再先闪深灰窗 -->
+    <!-- 启动主题：沿用澪蓝渐变启动背景，Flutter 首帧就绪后自动切换至 NormalTheme -->
     <style name="Theme.Mio" parent="@android:style/Theme.Material.NoActionBar">
         <item name="android:windowBackground">@drawable/splash_window_bg</item>
-        <item name="android:statusBarColor">#007AFF</item>
-        <item name="android:navigationBarColor">#007AFF</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
+
+    <!-- FlutterActivity 首帧承载主题 -->
+    <style name="NormalTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/flutter_bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowNoTitle">true</item>
     </style>
 </resources>

@@ -1,0 +1,15 @@
+analyzer:
+  exclude:
+    - build/**
+    - .dart_tool/**
+    - .android/**
+    - android/**
+    - ios/**
+    - windows/**
+    - linux/**
+    - macos/**
+
+linter:
+  rules:
+    prefer_const_constructors: true
+    avoid_print: true

@@ -1,38 +1,36 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- O20: minSdk=26（API 23+），只需运行时权限模型 API_V23；API 为 pre-23 旧权限，删除 -->
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
-
-    <!-- 双模式：局域网发现与 TCP 通信 -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
-
-    <!-- 被监控端前台服务（specialUse） -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
-    <!-- P2-5: Android 13+ 前台服务常驻通知需运行时通知权限 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-
-    <!-- v0.28.8: 轻触感反馈（Tab 切换 / 卡片按下）——普通权限，无运行时弹窗 -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
-    <!-- v20.9: Android 11+ 包可见性——声明可见 Shizuku 包，getLaunchIntentForPackage 才不返回 null -->
     <queries>
         <package android:name="moe.shizuku.privileged.api" />
         <package android:name="moe.shizuku.privileged.api.delegate" />
+        <intent>
+            <action android:name="android.intent.action.PROCESS_TEXT" />
+            <data android:mimeType="text/plain" />
+        </intent>
     </queries>
 
     <application
+        android:name=".MioApp"
         android:label="Mio 澪"
         android:icon="@mipmap/ic_launcher"
         android:theme="@style/Theme.Mio"
-        android:name=".MioApp" android:allowBackup="false">
+        android:allowBackup="false">
+        <meta-data android:name="flutterEmbedding" android:value="2" />
+
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
             android:authorities="${applicationId}.shizuku"
@@ -40,17 +38,25 @@
             android:enabled="true"
             android:exported="true"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.Mio"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize"
             android:screenOrientation="portrait">
+            <meta-data
+                android:name="io.flutter.embedding.android.NormalTheme"
+                android:resource="@style/NormalTheme" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
 
-        <!-- 被监控端前台服务：仅用户主动开启时运行，向局域网自有设备推送本机参数 -->
         <service
             android:name=".data.agent.AgentService"
             android:exported="false"
@@ -60,7 +66,6 @@
                 android:value="局域网性能监控：用户主动开启后，在本地网络向其自有设备推送本机性能参数快照" />
         </service>
 
-        <!-- v0.27.2: 开机自启（仅用户开启过被监控模式时） -->
         <receiver
             android:name=".data.agent.BootReceiver"
             android:exported="false">
@@ -68,7 +73,6 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
-        <!-- v0.27.2: JobScheduler 周期兜底保活 -->
         <service
             android:name=".data.agent.KeepAliveJobService"
             android:permission="android.permission.BIND_JOB_SERVICE"

@@ -7,8 +7,6 @@ import android.content.pm.PackageManager
 import android.os.BatteryManager
 import android.util.Log
 import com.a41probe.monitor.BuildConfig
-import com.a41probe.monitor.ui.theme.DataState
-import com.a41probe.monitor.ui.theme.Priv
 import rikka.shizuku.Shizuku
 import rikka.shizuku.ShizukuRemoteProcess
 import java.io.BufferedReader

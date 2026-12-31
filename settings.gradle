@@ -1,16 +1,45 @@
 pluginManagement {
+    def pluginLocalProps = new Properties()
+    def pluginLocalPropsFile = new File(rootDir, 'local.properties')
+    if (pluginLocalPropsFile.exists()) {
+        pluginLocalPropsFile.withReader('UTF-8') { reader -> pluginLocalProps.load(reader) }
+    }
+    def pluginFlutterSdk = pluginLocalProps.getProperty('flutter.sdk') ?: System.getenv('FLUTTER_ROOT')
+    if (pluginFlutterSdk == null) {
+        throw new GradleException('flutter.sdk must be set in local.properties (or FLUTTER_ROOT env)')
+    }
+    includeBuild("$pluginFlutterSdk/packages/flutter_tools/gradle")
     repositories {
         google()
         mavenCentral()
         gradlePluginPortal()
     }
 }
+
 dependencyResolutionManagement {
-    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositoriesMode.set(RepositoriesMode.PREFER_SETTINGS)
     repositories {
         google()
         mavenCentral()
+        maven { url 'https://storage.googleapis.com/download.flutter.io' }
     }
 }
-rootProject.name = "a41probe"
+
+rootProject.name = 'a41probe'
+
+def localProperties = new Properties()
+def localPropertiesFile = new File(rootDir, 'local.properties')
+if (localPropertiesFile.exists()) {
+    localPropertiesFile.withReader('UTF-8') { reader -> localProperties.load(reader) }
+}
+def flutterSdkPath = localProperties.getProperty('flutter.sdk') ?: System.getenv('FLUTTER_ROOT')
+if (flutterSdkPath == null) {
+    throw new GradleException('flutter.sdk must be set in local.properties (or FLUTTER_ROOT env)')
+}
+
 include ':app'
+
+// Official Flutter Add-to-App module integration (mio_ui module)
+include ':flutter'
+project(':flutter').projectDir = new File(rootDir, 'mio_ui/.android/Flutter')
+apply from: "$flutterSdkPath/packages/flutter_tools/gradle/module_plugin_loader.gradle"

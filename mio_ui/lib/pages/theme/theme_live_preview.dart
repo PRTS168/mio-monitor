@@ -1,0 +1,166 @@
+// Adapted from FlClash lib/views/theme_preview.dart ThemeLivePreview (GPL-3.0).
+import 'package:flutter/widgets.dart';
+import 'package:prism_ui/prism_ui.dart';
+
+import '../../state/mio_store.dart';
+import 'theme_preview.dart';
+import 'theme_summary.dart';
+
+/// Builds the preview ColorScheme for a given brightness using Mio's store.
+ColorScheme mioPreviewSchemeOf(
+  MioStore store,
+  Brightness brightness, {
+  bool? pureBlack,
+  Color? seedOverride,
+}) {
+  final pb = pureBlack ?? store.pureBlack;
+  final scheme = ColorScheme.fromSeed(
+    seedColor: seedOverride ?? Color(store.seedColorRaw),
+    brightness: brightness,
+    style: mioColorStyleOf(store.colorStyle),
+  );
+  if (pb && brightness == Brightness.dark) {
+    return scheme.copyWith(
+      surface: const Color(0xFF000000),
+      surfaceContainerLowest: const Color(0xFF000000),
+      surfaceContainer: const Color(0xFF121212),
+      surfaceContainerHigh: const Color(0xFF1C1C1C),
+      surfaceContainerHighest: const Color(0xFF262626),
+      surfaceBright: const Color(0xFF2C2C2C),
+    );
+  }
+  return scheme;
+}
+
+class _ColorSchemeTween extends Tween<ColorScheme> {
+  _ColorSchemeTween({super.end});
+
+  @override
+  ColorScheme lerp(double t) => ColorScheme.lerp(begin!, end!, t);
+}
+
+/// The home page as the theme settings will draw it; its destinations can be
+/// tapped to try the tab animation. (1:1 animation pipeline from FlClash.)
+class ThemeLivePreview extends StatefulWidget {
+  const ThemeLivePreview({super.key, required this.store});
+
+  final MioStore store;
+
+  @override
+  State<ThemeLivePreview> createState() => _ThemeLivePreviewState();
+}
+
+class _ThemeLivePreviewState extends State<ThemeLivePreview> with SingleTickerProviderStateMixin {
+  static const _duration = Duration(milliseconds: 300);
+
+  late final AnimationController _slide = AnimationController(
+    vsync: this,
+    duration: kTabScrollDuration,
+  );
+  late final CurvedAnimation _slideCurve = CurvedAnimation(
+    parent: _slide,
+    curve: Curves.easeOut,
+  );
+  int _selected = 0;
+  int? _previous;
+  String _lastTabAnim = 'fade';
+  bool _liquidGlass = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _lastTabAnim = widget.store.tabAnimation;
+    widget.store.addListener(_onStoreChanged);
+  }
+
+  void _onStoreChanged() {
+    final ta = widget.store.tabAnimation;
+    final glass = mioGlassQualityOf(widget.store.glassQuality) != null;
+    final changed = ta != _lastTabAnim || glass != _liquidGlass;
+    _lastTabAnim = ta;
+    if (glass != _liquidGlass) {
+      _liquidGlass = glass;
+    }
+    if (!mounted) return;
+    if (changed) {
+      _select((_selected + 1) % MiniScreen.destinationCount);
+    } else {
+      setState(() {});
+    }
+  }
+
+  Future<void> _select(int index) async {
+    if (!mounted || index == _selected) return;
+    final reduceMotion = widget.store.reduceMotion;
+    final tabAnimation = widget.store.tabAnimation;
+    final fade = tabAnimation == 'fade';
+    _slide.duration = reduceMotion
+        ? const Duration(milliseconds: 1)
+        : (fade ? fadeTabDuration : kTabScrollDuration);
+    _slideCurve.curve = fade ? fadeTabCurve : Curves.easeOut;
+    setState(() {
+      _previous = _selected;
+      _selected = index;
+    });
+    await _slide.forward(from: 0).orCancel.catchError((_) {});
+    if (mounted && _selected == index) {
+      setState(() => _previous = null);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.store.removeListener(_onStoreChanged);
+    _slideCurve.dispose();
+    _slide.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final store = widget.store;
+    final brightness = Theme.of(context).brightness;
+    final colorScheme = mioPreviewSchemeOf(store, brightness);
+    final floatingBar = store.floatingBar;
+    final tabAnimation = store.tabAnimation == 'fade' ? TabAnimation.fade : TabAnimation.slide;
+    final liquidGlass = mioGlassQualityOf(store.glassQuality) != null;
+    _liquidGlass = liquidGlass;
+
+    return MioThemeSummary(
+      store: store,
+      colorScheme: colorScheme,
+      floating: floatingBar,
+      screen: AspectRatio(
+        aspectRatio: 9 / 17,
+        child: Container(
+          clipBehavior: Clip.antiAlias,
+          decoration: ShapeDecoration(
+            shape: AppShape.lg,
+            shadows: dockShadows(context.colorScheme),
+          ),
+          child: TweenAnimationBuilder<ColorScheme>(
+            tween: _ColorSchemeTween(end: colorScheme),
+            duration: _duration,
+            builder: (_, cs, _) => AnimatedSwitcher(
+              duration: _duration,
+              child: AnimatedBuilder(
+                key: ValueKey((floatingBar, liquidGlass)),
+                animation: _slideCurve,
+                builder: (_, _) => MiniScreen(
+                  colorScheme: cs,
+                  floatingBar: floatingBar,
+                  liquidGlass: liquidGlass,
+                  selected: _selected,
+                  previous: _previous,
+                  progress: _previous == null ? 1 : _slideCurve.value,
+                  tabAnimation: tabAnimation,
+                  onSelect: _select,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

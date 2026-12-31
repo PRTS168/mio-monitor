@@ -32,3 +32,12 @@
 
 # 内部交接文档（含本机与测试设备信息）
 /交接工作文档.md
+
+# Flutter module build & ephemeral host wrappers
+/mio_ui/.dart_tool/
+/mio_ui/.android/
+/mio_ui/.ios/
+/mio_ui/build/
+/mio_ui/.flutter-plugins*
+/mio_ui/*.iml
+/mio_ui/.idea/
