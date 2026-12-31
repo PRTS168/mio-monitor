@@ -138,7 +138,7 @@ Mio 澪 是一款安卓硬件参数与性能监控应用。它把设备能够读
 
 ## 安装
 
-1. 从 [Releases](../../releases) 下载最新 APK；
+1. 从 [Releases](https://github.com/PRTS168/mio-monitor/releases/latest) 下载最新 APK；
 2. 允许「安装未知来源应用」后直接安装，支持 **Android 8.0 及以上**；
 3. 如需完整数据，可安装 [Shizuku](https://shizuku.rikka.app/) 并在应用内一键授权——并非必需。
 
@@ -150,11 +150,13 @@ Mio 澪 是一款安卓硬件参数与性能监控应用。它把设备能够读
 
 ```bash
 # 需 JDK 17 与 Android SDK 34
-./gradlew assembleDebug
+./gradlew testDebugUnitTest assembleDebug
 # 产物：app/build/outputs/apk/debug/app-debug.apk
 ```
 
 ---
+
+Windows PowerShell 下请使用 `.\gradlew.bat testDebugUnitTest assembleDebug`。单元测试在 JVM 上运行，无需连接手机。采集口径和早期版本的实测记录见 [开发文档](docs/开发文档.md)。
 
 ## 技术说明
 

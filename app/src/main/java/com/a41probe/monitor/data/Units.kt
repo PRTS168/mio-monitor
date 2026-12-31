@@ -24,7 +24,8 @@ object Units {
     /** Long 版（兼容 root/su 读取的 Long 原始值）。 */
     fun cpuFreqMHz(raw: Long?): Int? {
         if (raw == null || raw <= 0) return null
-        return if (raw > 100_000) (raw / 1000).toInt() else raw.toInt()
+        val mhz = if (raw > 100_000) raw / 1000 else raw
+        return mhz.takeIf { it <= Int.MAX_VALUE }?.toInt()
     }
 
     /** 电压原始值 → V。
