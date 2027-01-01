@@ -123,7 +123,7 @@ class MioStore extends ChangeNotifier {
     return raw == 'off' ? 'ultra' : raw;
   }
   bool get floatingBar => asBool(prefs['floatingBar'], true);
-  String get tabAnimation => prefs['tabAnimation']?.toString() ?? 'fade';
+  String get tabAnimation => prefs['tabAnimation']?.toString() ?? 'slide';
   bool get reduceMotion => asBool(prefs['reduceMotion']);
   bool get showArtwork => asBool(prefs['showArtwork'], true);
 
@@ -172,25 +172,45 @@ class MioStore extends ChangeNotifier {
 
   // ---------------- Convenience accessors ----------------
 
-  Map<String, dynamic> get battery => asMap(frame['battery']);
-  List<Map<String, dynamic>> get cores => asList(frame['cores']).map(asMap).toList(growable: false);
-  Map<String, dynamic>? get gpu => asMapOrNull(frame['gpu']);
-  Map<String, dynamic>? get mem => asMapOrNull(frame['mem']);
-  Map<String, dynamic> get hist => asMap(frame['hist']);
-  List<double> histDoubles(String key) =>
-      asList(hist[key]).map((e) => asDouble(e) ?? 0).toList(growable: false);
-  List<Map<String, dynamic>> get thermalAll =>
-      asList(frame['thermalAll']).map(asMap).toList(growable: false);
-  List<Map<String, dynamic>> get thermalTop =>
-      asList(frame['thermalTop']).map(asMap).toList(growable: false);
-  List<Map<String, dynamic>> get halTemps =>
-      asList(frame['halTemps']).map(asMap).toList(growable: false);
-  List<Map<String, dynamic>> get cooling =>
-      asList(frame['cooling']).map(asMap).toList(growable: false);
-  List<Map<String, dynamic>> get thresholds =>
-      asList(frame['thresholds']).map(asMap).toList(growable: false);
-  Map<String, dynamic> get liveSensors => asMap(frame['liveSensors']);
-  Map<String, dynamic>? get shellMax => asMapOrNull(frame['shellMax']);
+  // Frame-derived collections are deep-copied on first access and memoized per
+  // frame instance so the 1 Hz rebuild doesn't re-decode the same payload many
+  // times across pages (keeps tab transitions smooth).
+  Map<String, dynamic>? _cacheFrame;
+  final Map<String, dynamic> _frameCache = <String, dynamic>{};
+
+  T _memo<T>(String key, T Function() build) {
+    if (!identical(_cacheFrame, frame)) {
+      _frameCache.clear();
+      _cacheFrame = frame;
+    }
+    final hit = _frameCache[key];
+    if (hit != null) return hit as T;
+    final v = build();
+    _frameCache[key] = v;
+    return v;
+  }
+
+  Map<String, dynamic> get battery => _memo('battery', () => asMap(frame['battery']));
+  List<Map<String, dynamic>> get cores => _memo(
+      'cores', () => asList(frame['cores']).map(asMap).toList(growable: false));
+  Map<String, dynamic>? get gpu => _memo('gpu', () => asMapOrNull(frame['gpu']));
+  Map<String, dynamic>? get mem => _memo('mem', () => asMapOrNull(frame['mem']));
+  Map<String, dynamic> get hist => _memo('hist', () => asMap(frame['hist']));
+  List<double> histDoubles(String key) => _memo(
+      'hist_$key',
+      () => asList(hist[key]).map((e) => asDouble(e) ?? 0).toList(growable: false));
+  List<Map<String, dynamic>> get thermalAll => _memo(
+      'thermalAll', () => asList(frame['thermalAll']).map(asMap).toList(growable: false));
+  List<Map<String, dynamic>> get thermalTop => _memo(
+      'thermalTop', () => asList(frame['thermalTop']).map(asMap).toList(growable: false));
+  List<Map<String, dynamic>> get halTemps => _memo(
+      'halTemps', () => asList(frame['halTemps']).map(asMap).toList(growable: false));
+  List<Map<String, dynamic>> get cooling => _memo(
+      'cooling', () => asList(frame['cooling']).map(asMap).toList(growable: false));
+  List<Map<String, dynamic>> get thresholds => _memo(
+      'thresholds', () => asList(frame['thresholds']).map(asMap).toList(growable: false));
+  Map<String, dynamic> get liveSensors => _memo('liveSensors', () => asMap(frame['liveSensors']));
+  Map<String, dynamic>? get shellMax => _memo('shellMax', () => asMapOrNull(frame['shellMax']));
   double? get maxThermalC => asDouble(asMapOrNull(frame['maxThermal'])?['tempC']) ?? _computedMaxThermal();
   String get maxThermalName => asMapOrNull(frame['maxThermal'])?['name']?.toString() ?? _computedMaxThermalName();
 
@@ -309,12 +329,18 @@ class MioStore extends ChangeNotifier {
     try {
       await _bridge.call('requestBatteryWhitelist');
     } catch (_) {}
-    await Future<void>.delayed(const Duration(milliseconds: 600));
-    try {
-      final ok = await _bridge.call('isBatteryWhitelisted');
-      batteryWhitelisted = ok == true;
-      notifyListeners();
-    } catch (_) {}
+    // The user has to confirm the system dialog; poll a couple of times so the
+    // switch updates without requiring an app resume.
+    for (final ms in const <int>[700, 1600, 3000]) {
+      await Future<void>.delayed(Duration(milliseconds: ms));
+      try {
+        final ok = await _bridge.call('isBatteryWhitelisted');
+        batteryWhitelisted = ok == true;
+        notifyListeners();
+        if (batteryWhitelisted) break;
+      } catch (_) {}
+    }
+    await refreshAgentPrefs();
   }
 
   Future<String> launchBrandKeepAlive(String id) async {
@@ -374,9 +400,10 @@ class MioStore extends ChangeNotifier {
               }))
               ?.toString() ??
           '';
-      return key;
-    } catch (_) {
-      return '';
+      if (key.isEmpty) return '添加设备失败，请检查 IP 与端口';
+      return '已添加设备 $host:$port';
+    } catch (e) {
+      return '添加设备失败：$e';
     }
   }
 
@@ -519,28 +546,40 @@ LiquidGlassQuality? mioGlassQualityOf(String raw) {
   }
 }
 
+final Map<String, ThemeData> _mioThemeDataCache = <String, ThemeData>{};
+
 ThemeData mioThemeDataOf(
   Brightness brightness,
   MioStore store, {
   bool? forcePureBlack,
 }) {
-  final scheme = ColorScheme.fromSeed(
-    seedColor: Color(store.seedColorRaw),
-    brightness: brightness,
-    style: mioColorStyleOf(store.colorStyle),
-  );
+  final seed = store.seedColorRaw;
+  final style = store.colorStyle;
   final oled = (forcePureBlack ?? store.pureBlack) && brightness == Brightness.dark;
+  // Rebuilding every telemetry tick used to re-run HCT seed generation in
+  // ColorScheme.fromSeed twice per second; memoize the derived ThemeData.
+  final key = '$brightness|$seed|$style|$oled';
+  final cached = _mioThemeDataCache[key];
+  if (cached != null) return cached;
+  final scheme = ColorScheme.fromSeed(
+    seedColor: Color(seed),
+    brightness: brightness,
+    style: mioColorStyleOf(style),
+  );
   final themed = oled
       ? scheme.copyWith(
           surface: const Color(0xFF000000),
           surfaceContainerLowest: const Color(0xFF000000),
         )
       : scheme;
-  return ThemeData(
+  final data = ThemeData(
     colorScheme: themed,
     brightness: brightness,
     scaffoldBackgroundColor:
         oled ? const Color(0xFF000000) : themed.surfaceContainer,
   );
+  if (_mioThemeDataCache.length > 32) _mioThemeDataCache.clear();
+  _mioThemeDataCache[key] = data;
+  return data;
 }
 

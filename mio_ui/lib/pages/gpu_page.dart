@@ -68,7 +68,7 @@ class GpuPage extends StatelessWidget {
               const SizedBox(height: 8),
               Text(freqNote, style: AppTextStyle.caption1.of(context).copyWith(color: scheme.onSurfaceVariant)),
               const SizedBox(height: 12),
-              mioSparkline(values: busyHist, color: scheme.primary, minScale: 100, capacity: 60),
+              mioSparkline(values: busyHist, color: scheme.primary, minScale: 100, capacity: 60, revision: store.frameTick),
             ],
           ),
         ),
@@ -88,7 +88,7 @@ class GpuPage extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              mioSparkline(values: tempHist, color: mioTempColor(context, t0), minScale: 80, capacity: 120),
+              mioSparkline(values: tempHist, color: mioTempColor(context, t0), minScale: 80, capacity: 120, revision: store.frameTick),
               const SizedBox(height: 8),
               Text('当前 ${t0?.toStringAsFixed(1) ?? '—'} °C',
                   style: AppTextStyle.footnote.of(context).copyWith(color: scheme.onSurfaceVariant)),

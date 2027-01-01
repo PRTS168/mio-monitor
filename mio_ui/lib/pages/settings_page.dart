@@ -179,7 +179,6 @@ class SettingsPage extends StatelessWidget {
               trailing: mioChoiceTrailing(context, store.batteryWhitelisted ? '已允许' : '去设置'),
               onTap: () async {
                 await store.requestBatteryWhitelist();
-                await store.refresh(force: true);
               },
             ),
           ],
@@ -195,12 +194,8 @@ class SettingsPage extends StatelessWidget {
               subtitle: const Text('导出近期历史采样记录到本地文件'),
               trailing: mioChoiceTrailing(context, '导出'),
               onTap: () async {
-                try {
-                  final path = await store.exportCsv();
-                  showMioBanner('已导出：$path', level: BannerLevel.success);
-                } catch (e) {
-                  showMioBanner('导出失败：$e', level: BannerLevel.warning);
-                }
+                final path = await store.exportCsv();
+                showMioBanner(path, level: bannerLevelFromMessage(path));
               },
             ),
             MioListItem.open(
@@ -234,7 +229,7 @@ class SettingsPage extends StatelessWidget {
             _infoItem(context, '内核', '${device['kernel'] ?? '—'}'),
             _infoItem(context, '内存', '${device['mem'] ?? '—'}'),
             _infoItem(context, '存储', '${device['storage'] ?? '—'}'),
-            _infoItem(context, '屏幕', '${device['screen'] ?? '—'} · ${device['refreshRate'] ?? '—'}Hz'),
+            _infoItem(context, '屏幕', '${device['screen'] ?? '—'} · ${device['refreshRate'] ?? '—'}'),
           ],
         ),
 

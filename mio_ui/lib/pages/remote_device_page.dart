@@ -25,10 +25,10 @@ class RemoteDevicePage extends StatelessWidget {
         break;
       }
     }
-    final name = dev?['serviceName']?.toString() ?? dev?['host']?.toString() ?? '未知设备';
+    final info = asMap(dev?['info']);
+    final name = (dev?['name'] ?? info['name'] ?? dev?['serviceName'] ?? dev?['host'] ?? '未知设备').toString();
     final state = dev?['state']?.toString() ?? 'OFFLINE';
     final snap = asMap(dev?['snap']);
-    final info = asMap(dev?['info']);
     final hasSnap = snap.isNotEmpty;
 
     final cpuTotal = asDouble(snap['cpuTotal']);
@@ -72,6 +72,7 @@ class RemoteDevicePage extends StatelessWidget {
                 final ok = await showMioConfirm('删除远端设备', '确定将 $name 从监控列表移除吗？', destructive: true, confirmText: '删除');
                 if (!ok) return;
                 await store.removeDevice(deviceKey);
+                if (context.mounted) Navigator.of(context).maybePop();
                 showMioBanner('已移除设备 $name', level: BannerLevel.info);
               },
             ),
@@ -90,7 +91,7 @@ class RemoteDevicePage extends StatelessWidget {
                       spacing: 6,
                       runSpacing: 6,
                       children: [
-                        statusPill(context, state, connStateColor(context, state)),
+                        statusPill(context, _stateLabel(state), connStateColor(context, state)),
                         statusPill(context, '${info['privLabel'] ?? dev?['priv'] ?? '—'}', scheme.secondary),
                       ],
                     ),
@@ -120,7 +121,9 @@ class RemoteDevicePage extends StatelessWidget {
                         OutlinedButton(
                           onPressed: () async {
                             final ok = await showMioConfirm('删除设备', '确定移除 $name？', destructive: true, confirmText: '移除');
-                            if (ok) await store.removeDevice(deviceKey);
+                            if (!ok) return;
+                            await store.removeDevice(deviceKey);
+                            if (context.mounted) Navigator.of(context).maybePop();
                           },
                           child: const Text('移除'),
                         ),
@@ -208,7 +211,7 @@ class RemoteDevicePage extends StatelessWidget {
           ),
           if (cooling.isNotEmpty)
             generateSection(
-              title: '远端散热风扇档位',
+              title: '远端热缓解设备',
               items: [
                 for (final c in cooling)
                   MioListItem(title: Text('${c['name']}'), trailing: Text('${c['cur']} / ${c['max']} (${asBool(c['active']) ? '工作' : '停止'})')),
@@ -230,6 +233,22 @@ class RemoteDevicePage extends StatelessWidget {
         ],
       ],
     );
+  }
+}
+
+String _stateLabel(String state) {
+  switch (state) {
+    case 'ONLINE':
+    case 'CONNECTED':
+      return '在线';
+    case 'CONNECTING':
+      return '连接中';
+    case 'RETRYING':
+      return '重连中';
+    case 'DISCOVERED':
+      return '已发现';
+    default:
+      return '离线';
   }
 }
 

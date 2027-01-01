@@ -6,6 +6,8 @@ import '../../state/mio_store.dart';
 import 'theme_preview.dart';
 import 'theme_summary.dart';
 
+final Map<String, ColorScheme> _mioPreviewSchemeCache = <String, ColorScheme>{};
+
 /// Builds the preview ColorScheme for a given brightness using Mio's store.
 ColorScheme mioPreviewSchemeOf(
   MioStore store,
@@ -14,22 +16,28 @@ ColorScheme mioPreviewSchemeOf(
   Color? seedOverride,
 }) {
   final pb = pureBlack ?? store.pureBlack;
+  final seed = seedOverride ?? Color(store.seedColorRaw);
+  final key = '${seed.toARGB32()}|${brightness.name}|${store.colorStyle}|$pb';
+  final cached = _mioPreviewSchemeCache[key];
+  if (cached != null) return cached;
   final scheme = ColorScheme.fromSeed(
-    seedColor: seedOverride ?? Color(store.seedColorRaw),
+    seedColor: seed,
     brightness: brightness,
     style: mioColorStyleOf(store.colorStyle),
   );
-  if (pb && brightness == Brightness.dark) {
-    return scheme.copyWith(
-      surface: const Color(0xFF000000),
-      surfaceContainerLowest: const Color(0xFF000000),
-      surfaceContainer: const Color(0xFF121212),
-      surfaceContainerHigh: const Color(0xFF1C1C1C),
-      surfaceContainerHighest: const Color(0xFF262626),
-      surfaceBright: const Color(0xFF2C2C2C),
-    );
-  }
-  return scheme;
+  final result = pb && brightness == Brightness.dark
+      ? scheme.copyWith(
+          surface: const Color(0xFF000000),
+          surfaceContainerLowest: const Color(0xFF000000),
+          surfaceContainer: const Color(0xFF121212),
+          surfaceContainerHigh: const Color(0xFF1C1C1C),
+          surfaceContainerHighest: const Color(0xFF262626),
+          surfaceBright: const Color(0xFF2C2C2C),
+        )
+      : scheme;
+  if (_mioPreviewSchemeCache.length > 64) _mioPreviewSchemeCache.clear();
+  _mioPreviewSchemeCache[key] = result;
+  return result;
 }
 
 class _ColorSchemeTween extends Tween<ColorScheme> {
@@ -65,11 +73,28 @@ class _ThemeLivePreviewState extends State<ThemeLivePreview> with SingleTickerPr
   int? _previous;
   String _lastTabAnim = 'fade';
   bool _liquidGlass = false;
+  String _lastSig = '';
+
+  static String _sigOf(MioStore s) => [
+        s.seedColorRaw,
+        s.colorStyle,
+        s.pureBlack,
+        s.floatingBar,
+        s.tabAnimation,
+        s.glassQuality,
+        s.reduceMotion,
+        s.customTextScale,
+        s.textScale,
+        s.themeMode,
+        s.showArtwork,
+        s.artworkSize,
+      ].join('|');
 
   @override
   void initState() {
     super.initState();
     _lastTabAnim = widget.store.tabAnimation;
+    _lastSig = _sigOf(widget.store);
     widget.store.addListener(_onStoreChanged);
   }
 
@@ -85,6 +110,8 @@ class _ThemeLivePreviewState extends State<ThemeLivePreview> with SingleTickerPr
     if (changed) {
       _select((_selected + 1) % MiniScreen.destinationCount);
     } else {
+      final sig = _sigOf(widget.store);
+      if (sig == _lastSig) return;
       setState(() {});
     }
   }
@@ -119,6 +146,7 @@ class _ThemeLivePreviewState extends State<ThemeLivePreview> with SingleTickerPr
   @override
   Widget build(BuildContext context) {
     final store = widget.store;
+    _lastSig = _sigOf(store);
     final brightness = Theme.of(context).brightness;
     final colorScheme = mioPreviewSchemeOf(store, brightness);
     final floatingBar = store.floatingBar;

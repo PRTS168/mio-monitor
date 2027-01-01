@@ -110,8 +110,11 @@ class MioNativeBridge {
 
   Future<void> dispose() async {
     await _nativeSub?.cancel();
+    _nativeSub = null;
     _demo.stop();
-    await _out.close();
+    // The bridge is a process-wide singleton: keep `_out` open and allow a
+    // fresh store to re-attach instead of permanently closing the stream.
+    _probed = false;
   }
 }
 
@@ -121,6 +124,7 @@ class MioNativeBridge {
 class MioDemoEngine {
   final math.Random _rng = math.Random(2027);
   Timer? _timer;
+  final Set<Timer> _timers = <Timer>{};
   StreamController<Map<String, dynamic>>? _sink;
   double _phase = 0;
 
@@ -131,9 +135,10 @@ class MioDemoEngine {
     'pureBlack': false,
     'glassQuality': 'ultra',
     'floatingBar': true,
-    'tabAnimation': 'fade',
+    'tabAnimation': 'slide',
     'reduceMotion': false,
     'showArtwork': true,
+    'artworkSize': 'medium',
     'customTextScale': false,
     'textScale': 1.0,
     'onboardDone': true,
@@ -222,15 +227,15 @@ class MioDemoEngine {
         'kernel': '6.6.30-android15',
         'soc': 'SM8650',
         'appVer': '2.0.0',
-        'priv': online ? 'S' : '—',
-        'privLabel': online ? 'Shizuku' : '—',
+        'priv': online ? 'shizuku' : 'free',
+        'privLabel': online ? 'Shizuku' : '免提权',
         'platform': 'pineapple',
         'socName': '骁龙 8 Gen 3',
       },
       'snap': online
           ? <String, dynamic>{
               'ts': DateTime.now().millisecondsSinceEpoch,
-              'priv': 'S',
+              'priv': 'shizuku',
               'privLabel': 'Shizuku',
               'cpuTotal': 41.5,
               'coreBusy': List<double>.generate(8, (i) => 30.0 + i * 5),
@@ -293,6 +298,22 @@ class MioDemoEngine {
   void stop() {
     _timer?.cancel();
     _timer = null;
+    for (final t in _timers) {
+      t.cancel();
+    }
+    _timers.clear();
+  }
+
+  /// Schedules a one-shot demo timer that is cancelled on stop() and never
+  /// fires after the demo engine was torn down.
+  void _later(Duration d, void Function() fn) {
+    late final Timer t;
+    t = Timer(d, () {
+      _timers.remove(t);
+      if (_timer == null) return; // stopped
+      fn();
+    });
+    _timers.add(t);
   }
 
   void _emitAll() {
@@ -346,8 +367,8 @@ class MioDemoEngine {
     // Update first online demo remote slightly
     final devs = remote['devices'] as List<dynamic>;
     if (devs.isNotEmpty) {
-      final first = asMap(devs.first);
-      final snap = asMapOrNull(first['snap']);
+      final first = devs.first as Map<String, dynamic>;
+      final snap = first['snap'] as Map<String, dynamic>?;
       if (snap != null) {
         snap['cpuTotal'] = (baseCpu * 0.8).toDouble();
         snap['gpuBusy'] = math.max(5.0, gpuBusyHist.last * 0.7).toDouble();
@@ -651,7 +672,7 @@ class MioDemoEngine {
       case 'startMonitorScan':
         remote['scanning'] = true;
         _emitAll();
-        Timer(const Duration(seconds: 3), () {
+        _later(const Duration(seconds: 3), () {
           remote['scanning'] = false;
           _emitAll();
         });
@@ -692,20 +713,27 @@ class MioDemoEngine {
       case 'connectDevice':
         final k = args.toString();
         for (final d in (remote['devices'] as List<dynamic>)) {
-          final dm = asMap(d);
+          final dm = d as Map<String, dynamic>;
           if (dm['key'] == k) {
             dm['state'] = 'CONNECTING';
           }
         }
         _emitAll();
-        Timer(const Duration(milliseconds: 900), () {
+        _later(const Duration(milliseconds: 900), () {
           for (final d in (remote['devices'] as List<dynamic>)) {
-            final dm = asMap(d);
+            final dm = d as Map<String, dynamic>;
             if (dm['key'] == k) {
               dm['state'] = 'ONLINE';
               dm['latencyMs'] = 8;
-              dm['snap'] = frameMap(); // simplified online snapshot fallback below
-              dm['snap'] = _makeDemoRemote(key: k, host: dm['host'].toString(), port: asInt(dm['port']) ?? 45810, name: '设备', model: 'Model', state: 'ONLINE', latency: 8)['snap'];
+              dm['snap'] = _makeDemoRemote(
+                key: k,
+                host: dm['host'].toString(),
+                port: asInt(dm['port']) ?? 45810,
+                name: dm['serviceName']?.toString() ?? '设备',
+                model: (dm['info'] as Map<String, dynamic>?)?['model']?.toString() ?? 'Model',
+                state: 'ONLINE',
+                latency: 8,
+              )['snap'];
             }
           }
           _emitAll();
@@ -740,9 +768,7 @@ class MioDemoEngine {
               'freqMHz': f,
               'ratio': math.exp(-math.pow(f - peak, 2) / 320000) * 0.42 + 0.02,
             },
-        ].map((e) {
-          return e;
-        }).toList();
+        ];
       default:
         return null;
     }

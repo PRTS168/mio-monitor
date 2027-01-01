@@ -19,16 +19,35 @@ class BatteryPage extends StatelessWidget {
 
   final MioStore store;
 
-  String _estTimeText(double pAbs, double soc) {
-    // Rough estimate using typical 5000mAh pack; purely indicative like reference.
-    if (pAbs < 0.3) return '低负载 · 续航较长';
-    final whPerHour = pAbs; // W = Wh/h
-    final capWh = 5000 * 3.87 / 1000.0; // ~19.35 Wh nominal
-    final hours = ((soc / 100.0) * capWh) / whPerHour;
-    if (!hours.isFinite || hours <= 0 || hours > 99) return '按当前功率估算中';
-    final h = hours.floor();
-    final m = ((hours - h) * 60).round();
-    return '预计续航约 ${h}h ${m}min（按当前功率估算）';
+  /// Reference-branch estimate: uses the learned full-charge capacity
+  /// (`chargeFull`, falling back to `chargeDesign`) instead of a hard-coded
+  /// 5000 mAh pack, charging remaining time from adapter input power and
+  /// discharging runtime from the discharge current.
+  String? _estimateText(
+    Map<String, dynamic> b,
+    double soc,
+    double fullMah,
+    bool isCharging,
+    bool isFull,
+  ) {
+    if (fullMah <= 0) return null;
+    double? hours;
+    if (isCharging && !isFull) {
+      final inW = asDouble(b['effectiveInputPowerW']) ?? asDouble(b['inputPowerW']);
+      final vmax = asDouble(b['voltageMaxV']) ?? 4.4;
+      if (inW != null && inW > 0.5) {
+        hours = ((100 - soc) / 100.0) * fullMah * vmax / 1000.0 / inW;
+      }
+    } else if (!isCharging) {
+      final curD = (asDouble(b['currentDisplay']) ?? asDouble(b['currentA']) ?? 0).abs();
+      if (curD > 0.02) hours = (soc / 100.0) * fullMah / (curD * 1000.0);
+    }
+    if (hours == null || !hours.isFinite || hours <= 0 || hours > 99) return null;
+    final totalMin = (hours * 60).round();
+    final h = totalMin ~/ 60;
+    final m = totalMin % 60;
+    final dur = h > 0 ? '${h}h ${m}min' : '${m}min';
+    return isCharging ? '预计充满还剩 $dur（按当前功率估算）' : '预计续航约 $dur（按当前功率估算）';
   }
 
   @override
@@ -38,14 +57,27 @@ class BatteryPage extends StatelessWidget {
     final soc = (asDouble(b['capacity']) ?? 0).clamp(0, 100).toDouble();
     final volt = asDouble(b['voltage']) ?? 0;
     final cur = asDouble(b['currentA']) ?? 0;
-    final isCharging = b['isCharging'] == true || b['isPlugged'] == true && cur < 0;
+    // Kernel battery status is the single source of truth (same as branch).
+    final isCharging = b['isCharging'] == true;
     final isFull = b['isFull'] == true;
+    final isPlugged = b['isPlugged'] == true;
     final pw = (asDouble(b['uiPowerW']) ?? asDouble(b['powerW']) ?? 0).abs();
-    final chargingLike = isCharging || (b['isPlugged'] == true && cur < 0);
+    final chargingLike = isCharging && !isFull;
+    final chargeMode = b['chargeMode']?.toString() ?? '';
+    final fastCharge = chargeMode.contains('快充') ||
+        chargeMode.contains('PPS') ||
+        chargeMode.contains('PD') ||
+        chargeMode.contains('VOOC') ||
+        chargeMode.contains('Hyper') ||
+        pw >= 18;
 
     final String stateLabel = isFull
         ? '已充满'
-        : (chargingLike ? (pw >= 18 ? '快充中' : '充电中') : '放电中');
+        : (isCharging
+            ? (soc >= 100
+                ? (cur.abs() >= 0.5 ? '满电收尾中' : '涓流补电中')
+                : (fastCharge ? '快充中' : '充电中'))
+            : (isPlugged ? '供电中' : '放电中'));
 
     // Charger negotiated voltage/current (uV / uA fallback V / A)
     final negUv = asDouble(b['maxChargingVoltageUv']) ?? asDouble(b['inputVoltUv']);
@@ -60,6 +92,7 @@ class BatteryPage extends StatelessWidget {
     final cfMah = asDouble(b['chargeFullUah']) != null ? asDouble(b['chargeFullUah'])! / 1000 : asDouble(b['chargeFull']);
     final cdMah = asDouble(b['chargeDesignUah']) != null ? asDouble(b['chargeDesignUah'])! / 1000 : asDouble(b['chargeDesign']);
     final ccMah = asDouble(b['chargeCounterUah']) != null ? asDouble(b['chargeCounterUah'])! / 1000 : null;
+    final estText = _estimateText(b, soc, cfMah ?? cdMah ?? 0, isCharging, isFull);
 
     final pHist = store.histDoubles('power');
     final vHist = store.histDoubles('volt');
@@ -121,12 +154,24 @@ class BatteryPage extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 12),
-              Text(
-                chargingLike
-                    ? '${b['chargeMode']?.toString() ?? '充电器输入'} · ${(asDouble(b['inputVoltV']) ?? 0).toStringAsFixed(1)} V × ${(asDouble(b['inputCurA']) ?? 0).toStringAsFixed(2)} A'
-                    : _estTimeText(pw, soc),
-                style: AppTextStyle.caption1.of(context).copyWith(color: scheme.onSurfaceVariant),
-              ),
+              if (chargingLike)
+                Text(
+                  '${chargeMode.isNotEmpty ? chargeMode : '充电器输入'} · ${(asDouble(b['inputVoltV']) ?? 0).toStringAsFixed(1)} V × ${(asDouble(b['inputCurA']) ?? 0).toStringAsFixed(2)} A',
+                  style: AppTextStyle.caption1.of(context).copyWith(color: scheme.onSurfaceVariant),
+                ),
+              if (estText != null)
+                Padding(
+                  padding: EdgeInsets.only(top: chargingLike ? 3 : 0),
+                  child: Text(
+                    estText,
+                    style: AppTextStyle.caption1.of(context).copyWith(color: scheme.onSurfaceVariant),
+                  ),
+                )
+              else if (!chargingLike)
+                Text(
+                  isCharging ? '已充满 · 无需估算续航' : '当前电流过低，暂不估算续航',
+                  style: AppTextStyle.caption1.of(context).copyWith(color: scheme.onSurfaceVariant),
+                ),
             ],
           ),
         ),
@@ -164,7 +209,7 @@ class BatteryPage extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              mioSparkline(values: pHist, color: scheme.primary, minScale: 100, capacity: 120),
+              mioSparkline(values: pHist, color: scheme.primary, minScale: 100, capacity: 120, revision: store.frameTick),
               const SizedBox(height: 8),
               Text('当前 ${pw.toStringAsFixed(2)} W',
                   style: AppTextStyle.footnote.of(context).copyWith(color: scheme.onSurfaceVariant)),
@@ -182,12 +227,12 @@ class BatteryPage extends StatelessWidget {
               Text('电压 ${volt.toStringAsFixed(2)} V',
                   style: AppTextStyle.caption1.of(context, emphasized: true).copyWith(color: scheme.primary)),
               const SizedBox(height: 4),
-              mioSparkline(values: vHist, color: scheme.primary, minScale: 4.6, capacity: 120),
+              mioSparkline(values: vHist, color: scheme.primary, minScale: 4.6, capacity: 120, revision: store.frameTick),
               const SizedBox(height: 12),
               Text('电流 ${cur.abs().toStringAsFixed(2)} A',
                   style: AppTextStyle.caption1.of(context, emphasized: true).copyWith(color: const Color(0xFF14B8A6))),
               const SizedBox(height: 4),
-              mioSparkline(values: cHist, color: const Color(0xFF14B8A6), minScale: 5, capacity: 120),
+              mioSparkline(values: cHist, color: const Color(0xFF14B8A6), minScale: 5, capacity: 120, revision: store.frameTick),
             ],
           ),
         ),
@@ -199,7 +244,7 @@ class BatteryPage extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              mioSparkline(values: tHist, color: mioTempColor(context, tempC), minScale: 60, capacity: 120),
+              mioSparkline(values: tHist, color: mioTempColor(context, tempC), minScale: 60, capacity: 120, revision: store.frameTick),
               const SizedBox(height: 8),
               Text('当前 ${tempC?.toStringAsFixed(1) ?? '—'} °C',
                   style: AppTextStyle.footnote.of(context).copyWith(color: scheme.onSurfaceVariant)),
@@ -221,7 +266,7 @@ class BatteryPage extends StatelessWidget {
               InfoRow(label: '电池技术', value: b['tech']?.toString() ?? '—'),
               InfoRow(label: '开路电压 OCV', value: asDouble(b['voltageOcvV'])?.toStringAsFixed(3) ?? '—', unit: 'V'),
               InfoRow(label: '充电截止电压', value: asDouble(b['voltageMaxV'])?.toStringAsFixed(2) ?? '—', unit: 'V'),
-              InfoRow(label: '循环充入电量', value: ccMah != null ? ccMah.toStringAsFixed(0) : '—', unit: 'mAh'),
+              InfoRow(label: '当前电荷量', value: ccMah != null ? ccMah.toStringAsFixed(0) : '—', unit: 'mAh'),
               const SizedBox(height: 8),
               Align(
                 alignment: Alignment.centerLeft,
@@ -279,7 +324,7 @@ class BatteryPage extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               if (cap24.length >= 2)
-                mioSparkline(values: cap24, color: scheme.primary, minScale: 100, capacity: 120)
+                mioSparkline(values: cap24, color: scheme.primary, minScale: 100, capacity: 120, revision: store.frameTick)
               else
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 16),

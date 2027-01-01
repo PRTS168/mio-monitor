@@ -1,6 +1,8 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:prism_ui/prism_ui.dart';
 import 'package:mio_ui/app.dart';
+import 'package:mio_ui/pages/monitor_page.dart';
 import 'package:mio_ui/state/mio_store.dart';
 import 'package:mio_ui/ui/mio_overlays.dart';
 
@@ -145,6 +147,94 @@ void main() {
     Navigator.of(ctx).pop();
     await _pumpSettled(tester);
     expect(find.text('CPU 核心'), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Dock highlights the new tab on the very next frame after a tap', (tester) async {
+    tester.view.physicalSize = const Size(420, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final store = _demoStore();
+    addTearDown(store.dispose);
+
+    await tester.pumpWidget(MioApp(store: store));
+    await _pumpSettled(tester);
+    expect(tester.widget<NavigationDock>(find.byType(NavigationDock).first).selectedIndex, 0);
+
+    await tester.tap(find.text('CPU').last, warnIfMissed: false);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(tester.widget<NavigationDock>(find.byType(NavigationDock).first).selectedIndex, 1);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Monitor page renders native remote device payload (info.name + snap.cpuTotal)', (tester) async {
+    tester.view.physicalSize = const Size(420, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final store = _demoStore();
+    addTearDown(store.dispose);
+    store.remote = <String, dynamic>{
+      'devices': <dynamic>[
+        <String, dynamic>{
+          'key': 'lan-1',
+          'host': '192.168.31.142',
+          'port': 45810,
+          'serviceName': 'mio-agent',
+          'state': 'ONLINE',
+          'latencyMs': 9,
+          'source': 'MDNS',
+          'log': 'connected',
+          'info': <String, dynamic>{
+            'name': 'Z40S 平板',
+            'brand': 'nubia',
+            'model': 'NX729J',
+            'android': '16',
+            'sdk': 36,
+            'socName': '骁龙 8 Gen 3',
+            'privLabel': 'Shizuku',
+          },
+          'snap': <String, dynamic>{
+            'ts': 0,
+            'priv': 'SHIZUKU',
+            'cpuTotal': 41.5,
+            'gpuBusy': 23.0,
+            'gpuFreq': 680,
+            'gpuTemp': 39.2,
+            'thermalStatus': 0,
+            'hal': <dynamic>[
+              <String, dynamic>{'name': 'soc', 'type': 'soc', 'tempC': 42.1},
+            ],
+            'cooling': <dynamic>[],
+            'battery': <String, dynamic>{
+              'capacity': 64,
+              'powerW': -2.44,
+              'tempC': 33.4,
+            },
+            'mem': <String, dynamic>{'usedPercent': 58.8, 'availGB': 6.42},
+          },
+        },
+      ],
+      'scanning': false,
+      'autoConnect': true,
+      'autoReconnect': true,
+    };
+
+    await tester.pumpWidget(MioApp(store: store));
+    await _pumpSettled(tester);
+    mioPushFullPage(MonitorPage(store: store));
+    await _pumpSettled(tester, 12);
+
+    expect(find.text('Z40S 平板'), findsOneWidget);
+    expect(find.textContaining('NX729J'), findsWidgets);
+    // CPU rounds to whole percent in the card; temp / GPU / power from snap.
+    expect(find.text('42'), findsWidgets);
+    expect(find.text('42.1'), findsWidgets);
+    expect(find.textContaining('680MHz'), findsOneWidget);
+    expect(find.text('未命名设备'), findsNothing);
+    expect(find.text('在线'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

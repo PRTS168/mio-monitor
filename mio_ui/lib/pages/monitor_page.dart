@@ -44,7 +44,7 @@ class _MonitorPageState extends State<MonitorPage> {
             children: [
               Text(
                 '输入被监控设备的局域网 IP 与端口（默认端口 45810）',
-                style: AppTextStyle.footnote.of(context).copyWith(color: context.colorScheme.onSurfaceVariant),
+                style: AppTextStyle.footnote.of(dialogCtx).copyWith(color: dialogCtx.colorScheme.onSurfaceVariant),
               ),
               const SizedBox(height: 12),
               TextField(
@@ -56,19 +56,20 @@ class _MonitorPageState extends State<MonitorPage> {
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.of(context).pop(false),
+              onPressed: () => Navigator.of(dialogCtx).pop(false),
               child: const Text('取消'),
             ),
             FilledButton(
-              onPressed: () => Navigator.of(context).pop(controller.text.trim().isNotEmpty),
+              onPressed: () => Navigator.of(dialogCtx).pop(controller.text.trim().isNotEmpty),
               child: const Text('添加'),
             ),
           ],
         ),
       ),
     );
+    if (confirmed != true) return;
     final text = controller.text.trim();
-    if (confirmed != true || text.isEmpty) return;
+    if (text.isEmpty) return;
     var host = text;
     var port = 45810;
     if (text.contains(':')) {
@@ -76,10 +77,9 @@ class _MonitorPageState extends State<MonitorPage> {
       host = parts[0].trim();
       port = int.tryParse(parts[1].trim()) ?? 45810;
     }
-    if (mounted) {
-      final msg = await widget.store.manualAddDevice(host, port);
-      showMioBanner(msg);
-    }
+    final msg = await widget.store.manualAddDevice(host, port);
+    if (!mounted) return;
+    showMioBanner(msg, level: bannerLevelFromMessage(msg));
   }
 
   @override
@@ -164,26 +164,43 @@ class _MonitorPageState extends State<MonitorPage> {
     final state = d['state']?.toString() ?? 'IDLE';
     final online = state == 'ONLINE' || state == 'CONNECTED';
     final connecting = state == 'CONNECTING';
+    // Native payload: {key,host,port,serviceName,state,latencyMs,info{},snap{}}
+    // where snap = {cpuTotal, gpuBusy, gpuFreq, gpuTemp, hal[], battery{...}, mem{...}, priv}.
+    final info = asMap(d['info']);
     final snap = asMap(d['snap']);
     final bat = asMap(snap['battery']);
-    final gpu = asMap(snap['gpu']);
     final mem = asMap(snap['mem']);
+    final displayName = (d['name'] ?? info['name'] ?? d['serviceName'] ?? '').toString();
+    final displayModel = (d['model'] ?? info['model'] ?? '').toString();
 
-    final cpu = asDouble(snap['cpuTotalPercent']);
-    final maxT = asDouble(asMap(snap['maxThermal'])['tempC']) ?? asDouble(bat['tempC']);
+    final cpu = asDouble(snap['cpuTotal']) ?? asDouble(snap['cpuTotalPercent']);
+    double? maxT = asDouble(asMap(snap['maxThermal'])['tempC']);
+    if (maxT == null) {
+      for (final h in asList(snap['hal'])) {
+        final t = asDouble(asMap(h)['tempC']);
+        if (t != null && t > (maxT ?? -1)) maxT = t;
+      }
+    }
+    maxT ??= asDouble(snap['gpuTemp']) ?? asDouble(bat['tempC']);
     final soc = asInt(bat['capacity']);
-    final gpuMhz = asDouble(gpu['freqMHz'])?.toInt();
+    final gpuMhz = asDouble(snap['gpuFreq'])?.toInt() ??
+        asDouble(asMap(snap['gpu'])['freqMHz'])?.toInt();
     final memUsed = asDouble(mem['usedPercent']);
-    final pw = asDouble(bat['uiPowerW'])?.abs();
+    final pw = (asDouble(bat['uiPowerW']) ?? asDouble(bat['powerW']))?.abs();
     final lat = asInt(d['latencyMs']);
 
     final stateColor = online
         ? const Color(0xFF18A957)
         : (connecting ? const Color(0xFFE8930C) : scheme.onSurfaceVariant);
     final stateText = online ? '在线' : (connecting ? '连接中' : '离线');
-    final priv = snap['rootAvailable'] == true
+    final pv = (snap['priv']?.toString() ?? '').toUpperCase();
+    final priv = (pv == 'ROOT' || pv == 'R')
         ? 'R'
-        : ((snap['shizukuAuthorized'] == true || snap['shizukuActive'] == true) ? 'S' : '免提权');
+        : ((pv == 'SHIZUKU' || pv == 'S')
+            ? 'S'
+            : (snap['rootAvailable'] == true
+                ? 'R'
+                : ((snap['shizukuAuthorized'] == true || snap['shizukuActive'] == true) ? 'S' : '免提权')));
 
     return SectionCard(
       onPressed: () {
@@ -212,12 +229,12 @@ class _MonitorPageState extends State<MonitorPage> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      d['name']?.toString() ?? '未命名设备',
+                      displayName.isNotEmpty ? displayName : '未命名设备',
                       style: AppTextStyle.headline.of(context, emphasized: true).copyWith(color: scheme.onSurface),
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      '${d['model']?.toString() ?? ''} · ${d['host'] ?? ''}:${d['port'] ?? 45810}',
+                      '$displayModel · ${d['host'] ?? ''}:${d['port'] ?? 45810}',
                       style: AppTextStyle.caption1.of(context).copyWith(color: scheme.onSurfaceVariant),
                     ),
                   ],

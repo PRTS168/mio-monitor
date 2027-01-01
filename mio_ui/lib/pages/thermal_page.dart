@@ -42,41 +42,96 @@ class _ThermalPageState extends State<ThermalPage> {
     final scheme = context.colorScheme;
     final store = widget.store;
     final f = store.frame;
-    final thermalAll = store.thermalAll;
-    final maxT = store.maxThermalC;
-    final avgT = asDouble(f['thermalAvg']);
-    final shell = store.shellMax;
-    final shellT = asDouble(shell?['tempC']);
+    bool readableTemp(double? t) => t != null && t > 0 && t <= 150;
+    // Reference branch v3.13 rule: sentinel / unreadable readings (<=0, NaN,
+    // >150°C) never enter any list or count on the thermal page.
+    final thermalAll = store.thermalAll
+        .where((z) => readableTemp(asDouble(z['tempC'])))
+        .toList(growable: false);
+    Map<String, dynamic>? topZone;
+    double? maxT;
+    var tempSum = 0.0;
+    for (final z in thermalAll) {
+      final t = asDouble(z['tempC'])!;
+      tempSum += t;
+      if (maxT == null || t > maxT) {
+        maxT = t;
+        topZone = z;
+      }
+    }
+    final avgT = thermalAll.isEmpty ? null : tempSum / thermalAll.length;
+    // Only back-panel `skin*` thermistors count as shell temperature.
+    double? shellT;
+    String? shellName;
+    for (final z in thermalAll) {
+      final name = z['name']?.toString() ?? '';
+      if (!name.startsWith('skin')) continue;
+      final t = asDouble(z['tempC'])!;
+      if (shellT == null || t > shellT) {
+        shellT = t;
+        shellName = name;
+      }
+    }
     final batT = asDouble(store.battery['tempC']);
     final tsRaw = asInt(f['thermalStatus']) ?? 0;
-    final cooling = store.cooling;
-    final activeCooling = cooling.where((c) => (asDouble(c['ratio']) ?? 0) > 0 || c['active'] == true).toList();
+    final cooling = store.cooling.where((c) {
+      final cur = asDouble(c['cur']);
+      final max = asDouble(c['max']);
+      return cur != null && max != null && max > 0;
+    }).toList(growable: false);
+    final activeCooling = cooling
+        .where((c) => (asDouble(c['ratio']) ?? 0) > 0 || c['active'] == true)
+        .toList(growable: false);
+    final hal = store.halTemps
+        .where((h) => readableTemp(asDouble(h['tempC'])))
+        .toList(growable: false);
 
-    // Thresholds + HAL matching
-    final thRows = <_ThRow>[];
+    // Thresholds + HAL matching: keep the highest cur/throttle representative
+    // per category (CPU / GPU / 外壳 / 电池 / NPU), like the reference branch.
+    const typeMap = <String, String>{
+      'CPU': 'CPU',
+      'GPU': 'GPU',
+      'SKIN': '外壳',
+      'BATTERY': '电池',
+      'NPU': 'NPU',
+    };
+    final bestTh = <String, _ThRow>{};
     for (final th in store.thresholds) {
       final throttle = asDouble(th['throttleC']);
       if (throttle == null || throttle <= 0) continue;
-      final cur = _halMatch(th, store.halTemps);
-      if (cur == null) continue;
-      thRows.add(_ThRow(
-        label: th['typeLabel']?.toString() ?? th['name']?.toString() ?? '热区',
-        cur: cur,
-        throttle: throttle,
-      ));
-      if (thRows.length >= 6) break;
+      final label = typeMap[(th['type']?.toString() ?? '').toUpperCase()];
+      if (label == null) continue;
+      final cur = _halMatch(th, hal);
+      if (!readableTemp(cur)) continue;
+      final r = cur! / throttle;
+      final prev = bestTh[label];
+      if (prev == null || r > prev.cur / prev.throttle) {
+        bestTh[label] = _ThRow(label: label, cur: cur, throttle: throttle);
+      }
     }
+    final thRows = bestTh.values.toList()
+      ..sort((a, b) => (b.cur / b.throttle).compareTo(a.cur / a.throttle));
 
-    // Group zones
+    // Group zones (reference branch canonical group order)
     final groups = <String, List<Map<String, dynamic>>>{};
     for (final z in thermalAll) {
-      if (z['tempC'] == null) continue;
       final g = mioZoneGroupOf(z['name']?.toString() ?? '');
       groups.putIfAbsent(g, () => <Map<String, dynamic>>[]).add(z);
     }
     for (final g in groups.keys) {
-      groups[g]!.sort((a, b) => (asDouble(b['tempC']) ?? 0).compareTo(asDouble(a['tempC']) ?? 0));
+      groups[g]!.sort((a, b) {
+        final d = (asDouble(b['tempC']) ?? 0).compareTo(asDouble(a['tempC']) ?? 0);
+        if (d != 0) return d;
+        return (asInt(a['id']) ?? 0).compareTo(asInt(b['id']) ?? 0);
+      });
     }
+    const groupOrder = <String>['CPU', 'GPU', 'NPU / 内存 / 多媒体', '射频 / 充电 / 外壳', '其他'];
+    final orderedGroups = <MapEntry<String, List<Map<String, dynamic>>>>[
+      for (final k in groupOrder)
+        if (groups.containsKey(k)) MapEntry<String, List<Map<String, dynamic>>>(k, groups[k]!),
+      for (final e in groups.entries)
+        if (!groupOrder.contains(e.key)) e,
+    ];
 
     return MioPageScaffold(
       title: '温度',
@@ -109,7 +164,7 @@ class _ThermalPageState extends State<ThermalPage> {
                         label: '最高结温',
                         value: maxT.toStringAsFixed(1),
                         unit: '°C',
-                        sub: store.maxThermalName,
+                        sub: topZone?['name']?.toString() ?? '—',
                         color: mioTempColor(context, maxT),
                       ),
                     ),
@@ -138,7 +193,7 @@ class _ThermalPageState extends State<ThermalPage> {
                 InfoRow(label: '外壳侧最高', value: shellT.toStringAsFixed(1), unit: '°C', color: mioTempColor(context, shellT)),
                 Align(
                   alignment: Alignment.centerLeft,
-                  child: Text('热敏源 ${shell?['name'] ?? 'skin'} · 背板热敏电阻近似',
+                  child: Text('热敏源 ${shellName ?? 'skin'} · 背板热敏电阻近似',
                       style: AppTextStyle.caption2.of(context).copyWith(color: scheme.onSurfaceVariant)),
                 ),
               ] else if (maxT == null) ...[
@@ -242,7 +297,7 @@ class _ThermalPageState extends State<ThermalPage> {
 
         // ④ 分组热区 Top-5 可展开
         ...[
-          for (final g in groups.entries.toList()..sort((a, b) => b.value.length.compareTo(a.value.length)))
+          for (final g in orderedGroups)
             SectionCard(
               title: g.key,
               subtitle: '${g.value.length} 个热区',
@@ -273,7 +328,7 @@ class _ThermalPageState extends State<ThermalPage> {
                 children: [
                   for (final z in g.value.take(5))
                     BarRow(
-                      name: z['name']?.toString() ?? 'zone',
+                      name: mioZoneNameZh(z['name']?.toString() ?? 'zone'),
                       frac: (((asDouble(z['tempC']) ?? 20) - 20) / 30).clamp(0.0, 1.0),
                       value: '${(asDouble(z['tempC']) ?? 0).toStringAsFixed(1)}°',
                       color: mioTempColor(context, asDouble(z['tempC'])),
@@ -287,7 +342,7 @@ class _ThermalPageState extends State<ThermalPage> {
                         children: [
                           for (final z in g.value.skip(5))
                             BarRow(
-                              name: z['name']?.toString() ?? 'zone',
+                              name: mioZoneNameZh(z['name']?.toString() ?? 'zone'),
                               frac: (((asDouble(z['tempC']) ?? 20) - 20) / 30).clamp(0.0, 1.0),
                               value: '${(asDouble(z['tempC']) ?? 0).toStringAsFixed(1)}°',
                               color: mioTempColor(context, asDouble(z['tempC'])),
@@ -305,7 +360,7 @@ class _ThermalPageState extends State<ThermalPage> {
         SectionCard(
           title: '全部 ${thermalAll.length} 区',
           subtitle: '只显示可读温度 · 20–50°C 色阶',
-          trailing: thermalAll.length > 36
+          trailing: thermalAll.length > 48
               ? PressSurface(
                   fill: scheme.primary.opacity10,
                   shape: AppShape.all(10),
@@ -324,33 +379,32 @@ class _ThermalPageState extends State<ThermalPage> {
             runSpacing: 8,
             children: [
               for (final z in (_showAllZones ? thermalAll : thermalAll.take(48)))
-                if (asDouble(z['tempC']) != null)
-                  Container(
-                    width: 102,
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
-                    decoration: BoxDecoration(
-                      color: mioTempColor(context, asDouble(z['tempC'])).opacity10,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          z['name']?.toString() ?? 'zone',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppTextStyle.caption2.of(context).copyWith(color: scheme.onSurfaceVariant, fontSize: 10),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          '${(asDouble(z['tempC']) ?? 0).toStringAsFixed(1)}°',
-                          style: AppTextStyle.subheadline.of(context, emphasized: true)
-                              .toTabular
-                              .copyWith(color: mioTempColor(context, asDouble(z['tempC']))),
-                        ),
-                      ],
-                    ),
+                Container(
+                  width: 102,
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: mioTempColor(context, asDouble(z['tempC'])).opacity10,
+                    borderRadius: BorderRadius.circular(10),
                   ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        mioZoneNameZh(z['name']?.toString() ?? 'zone'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTextStyle.caption2.of(context).copyWith(color: scheme.onSurfaceVariant, fontSize: 10),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '${(asDouble(z['tempC']) ?? 0).toStringAsFixed(1)}°',
+                        style: AppTextStyle.subheadline.of(context, emphasized: true)
+                            .toTabular
+                            .copyWith(color: mioTempColor(context, asDouble(z['tempC']))),
+                      ),
+                    ],
+                  ),
+                ),
             ],
           ),
         ),

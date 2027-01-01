@@ -35,20 +35,24 @@ class DashboardPage extends StatelessWidget {
     final auth = store.shizukuAuthorized || store.shizukuActive || store.rootAvailable;
 
     final soc = asInt(b['capacity']) ?? asInt(b['soc']);
-    final isCharging = b['isCharging'] == true || (asDouble(b['currentA']) ?? 0) < -0.1 || (asDouble(b['uiPowerW']) ?? 0) > 0.5 && b['isPlugged'] == true;
+    // Kernel `status == Charging` is the single source of truth (same as the
+    // reference branch). Negative current / negative power means discharging,
+    // so the old sign heuristics mislabelled every unplugged phone as charging.
+    final isCharging = b['isCharging'] == true;
     final isFull = b['isFull'] == true;
     final isPlugged = b['isPlugged'] == true;
-    final pwRaw = asDouble(b['uiPowerW']) ?? asDouble(b['powerShown']) ?? 0;
+    final pwRaw = asDouble(b['uiPowerW']) ?? asDouble(b['powerShown']) ?? asDouble(b['powerW']) ?? 0;
     final pAbs = pwRaw.abs();
     final volt = asDouble(b['voltage']) ?? ((asDouble(b['voltageNowUv']) ?? 0) / 1e6);
     final curAbs = (asDouble(b['currentA']) ?? ((asDouble(b['currentNowUa']) ?? 0) / 1e6)).abs();
+    final chargingLike = isCharging && !isFull;
 
     final String batStatus = isFull
         ? '已充满'
-        : (isCharging || pwRaw > 0.5
+        : (isCharging
             ? (pAbs >= 18 ? '快充中' : '充电中')
             : (isPlugged ? '供电中' : '放电中'));
-    final sign = (isCharging || pwRaw > 0.5) ? '+' : (pAbs < 0.05 ? '' : '−');
+    final sign = chargingLike ? '+' : (pAbs < 0.05 ? '' : '−');
     final pwText = '$sign${pAbs.toStringAsFixed(1)} W';
 
     final maxTemp = store.maxThermalC;
@@ -186,7 +190,7 @@ class DashboardPage extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 8),
-              mioSparkline(values: cpuHist, color: scheme.primary, minScale: 100, capacity: 60),
+              mioSparkline(values: cpuHist, color: scheme.primary, minScale: 100, capacity: 60, revision: store.frameTick),
             ],
           ),
         ),
@@ -213,7 +217,7 @@ class DashboardPage extends StatelessWidget {
                   Text(
                     pwText,
                     style: AppTextStyle.title3.of(context, emphasized: true).toTabular.copyWith(
-                        color: (isCharging || pwRaw > 0.5) ? scheme.primary : mioTempColor(context, batTemp)),
+                        color: chargingLike ? scheme.primary : mioTempColor(context, batTemp)),
                   ),
                   const SizedBox(height: 2),
                   Text(

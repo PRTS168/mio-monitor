@@ -70,6 +70,34 @@ class MioShell extends StatefulWidget {
 class _MioShellState extends State<MioShell> {
   final PageStorageBucket _bucket = PageStorageBucket();
 
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_onControllerChanged);
+  }
+
+  @override
+  void didUpdateWidget(MioShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      oldWidget.controller.removeListener(_onControllerChanged);
+      widget.controller.addListener(_onControllerChanged);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onControllerChanged);
+    super.dispose();
+  }
+
+  // Rebuild immediately on tab change so NavigationDock/Sidebar highlight and
+  // the artwork cross-fade run in sync with the page slide instead of waiting
+  // for the next 1 Hz telemetry tick.
+  void _onControllerChanged() {
+    if (mounted) setState(() {});
+  }
+
   void _handleToTab(int index) {
     if (index == widget.controller.index) return;
     HapticFeedback.selectionClick();
@@ -592,6 +620,15 @@ class _MioPageViewHostState extends State<_MioPageViewHost> {
     super.initState();
     _switching.addListener(_handleSwitching);
     widget.controller.addListener(_onControllerChanged);
+  }
+
+  @override
+  void didUpdateWidget(_MioPageViewHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      oldWidget.controller.removeListener(_onControllerChanged);
+      widget.controller.addListener(_onControllerChanged);
+    }
   }
 
   void _onControllerChanged() {

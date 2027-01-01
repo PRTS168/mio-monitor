@@ -12,19 +12,25 @@ import '../state/mio_store.dart';
 import 'icons/app_glyphs.dart';
 
 /// Fixed-height wrapper around original prism_ui LineChart.
+///
+/// [revision] must be the store's monotonically increasing `frameTick`:
+/// prism_ui's LineChart treats it as "number of samples appended so far" and
+/// ignores a revision identical to the previous one, so passing
+/// `values.length` (constant once the ring buffer is full) froze every curve.
 Widget mioSparkline({
   required List<double> values,
   required Color color,
   double minScale = 100,
   int capacity = 120,
   double height = 110,
+  int revision = 0,
 }) {
   return SizedBox(
     height: height,
     width: double.infinity,
     child: LineChart(
       values: values,
-      revision: values.length,
+      revision: revision,
       capacity: math.max(capacity, values.length + 1),
       minScale: minScale,
       color: color,
@@ -1001,16 +1007,64 @@ String mioCoolingZh(String raw) {
   return raw;
 }
 
+/// Thermal zone name → readable Chinese label (ported 1:1 from the reference
+/// branch `ThermalLabels.kt` `zoneNameZh`; unknown vendor names stay verbatim).
+String mioZoneNameZh(String raw) {
+  final n = raw.trim();
+  final lower = n.toLowerCase();
+  const pairs = <List<String>>[
+    <String>['cpuss', 'CPU'], <String>['cpu', 'CPU'],
+    <String>['gpuss', 'GPU'], <String>['gpu', 'GPU'],
+    <String>['nsphvx', 'NPU'], <String>['nsphmx', 'NPU'], <String>['nsp', 'NPU'],
+    <String>['ddr', '内存'], <String>['video', '多媒体'], <String>['aoss', '应用子系统'],
+    <String>['mdmss', '基带'], <String>['modem', '基带'], <String>['camera', '相机'],
+    <String>['quiet', '静默温区'], <String>['tz_game_shell', '游戏外壳'],
+    <String>['tz_shell', '外壳'], <String>['skin', '外壳'], <String>['sub_board', '副板'],
+    <String>['usb', '充电口'], <String>['tof', 'ToF 相机'], <String>['wlan', 'Wi-Fi'],
+    <String>['ltepa', '4G 射频'], <String>['nrpa', '5G 射频'], <String>['pa', '射频'],
+    <String>['mmw', '毫米波'], <String>['sdr', '软件无线电'], <String>['bq_bms', '电量计'],
+    <String>['fg_', '电量计'], <String>['chg_ic', '充电 IC'], <String>['bat_btb', '电池 BTB'],
+    <String>['battery', '电池'], <String>['wireless', '无线充电'],
+    <String>['vir_tbatwls', '无线充电电池'], <String>['vir_tbat', '虚拟电池'],
+    <String>['vir_amb', '虚拟环境'], <String>['pm', '电源芯片'],
+  ];
+  String? zh;
+  var rest = '';
+  for (final p in pairs) {
+    if (lower.startsWith(p[0])) {
+      zh = p[1];
+      rest = n.substring(p[0].length);
+      break;
+    }
+  }
+  if (zh == null) return raw;
+  final suffix = rest
+      .replaceFirst('-', ' ')
+      .replaceAll('_', ' ')
+      .replaceAll(RegExp(r'(therm|temperature|sensor|ntc|tz|temp)', caseSensitive: false), '')
+      .trim();
+  return suffix.isEmpty ? zh : '$zh $suffix';
+}
+
+/// Reference-branch groupThermalZones order: CPU → GPU → NPU/内存/多媒体 →
+/// 射频/充电/外壳 → 其他.
 String mioZoneGroupOf(String name) {
-  final n = name.toLowerCase();
-  if (n.contains('cpu') || n.contains('soc') || n.contains('ap-')) return 'CPU / SoC';
-  if (n.contains('gpu')) return 'GPU';
-  if (n.contains('skin') || n.contains('shell')) return '外壳表面';
-  if (n.contains('bat') || n.contains('fg') || n.contains('chg')) return '电池与充电';
-  if (n.contains('modem') || n.contains('rf') || n.contains('pa')) return '射频与通信';
-  if (n.contains('ddr') || n.contains('mem')) return '内存与存储';
-  if (n.contains('pm') || n.contains('pmic') || n.contains('buck')) return '电源管理 IC';
-  return '其他传感器';
+  final n = name.trim().toLowerCase();
+  bool sw(List<String> p) => p.any(n.startsWith);
+  if (sw(const ['cpuss', 'cpu'])) return 'CPU';
+  if (sw(const ['gpuss', 'gpu'])) return 'GPU';
+  if (sw(const ['nsp', 'ddr', 'video', 'npu']) ||
+      n.contains('内存') ||
+      n.contains('多媒体')) {
+    return 'NPU / 内存 / 多媒体';
+  }
+  const board = <String>[
+    'pa', 'ltepa', 'nrpa', 'pm', 'battery', 'skin', 'usb', 'tof', 'wlan',
+    'quiet', 'chg', 'bat_btb', 'tz_shell', 'wireless', 'bq_bms', 'sub_board',
+    '电池', '外壳', '充电', '射频', '电源', '基带', '相机', '副板', '电量计',
+  ];
+  if (board.any(n.contains)) return '射频 / 充电 / 外壳';
+  return '其他';
 }
 
 /// Lightweight multi-series sparkline drawn with pure Canvas (no Material).

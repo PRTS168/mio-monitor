@@ -57,7 +57,7 @@ class _CpuPageState extends State<CpuPage> {
   int _tisCore = 0;
   List<Map<String, dynamic>> _tis = const <Map<String, dynamic>>[];
   Timer? _tisTimer;
-  bool _tisLoading = false;
+  int _tisReq = 0;
 
   @override
   void initState() {
@@ -70,11 +70,15 @@ class _CpuPageState extends State<CpuPage> {
   }
 
   Future<void> _loadTis() async {
-    if (_tisLoading) return;
-    _tisLoading = true;
-    final rows = await widget.store.getTimeInState(_tisCore);
-    if (mounted) setState(() => _tis = rows);
-    _tisLoading = false;
+    final core = _tisCore;
+    final req = ++_tisReq;
+    try {
+      final rows = await widget.store.getTimeInState(core);
+      if (!mounted || req != _tisReq) return;
+      setState(() => _tis = rows);
+    } catch (_) {
+      // Keep the previous bars; next timer tick retries.
+    }
   }
 
   @override
@@ -183,7 +187,7 @@ class _CpuPageState extends State<CpuPage> {
                 valueFontSize: 38,
               ),
               const SizedBox(height: 12),
-              mioSparkline(values: cpuHist, color: scheme.primary, minScale: 100, capacity: 60),
+              mioSparkline(values: cpuHist, color: scheme.primary, minScale: 100, capacity: 60, revision: store.frameTick),
             ],
           ),
         ),
@@ -269,7 +273,7 @@ class _CpuPageState extends State<CpuPage> {
         ),
 
         // ④ 频率停留 time_in_state
-        if (_tis.isNotEmpty)
+        if (cores.isNotEmpty)
           SectionCard(
             title: '频率停留 · cpu$_tisCore',
             subtitle: 'time_in_state · 驻留时间分布',
@@ -288,7 +292,6 @@ class _CpuPageState extends State<CpuPage> {
                             if (_tisCore == c.index) return;
                             setState(() {
                               _tisCore = c.index;
-                              _tis = const <Map<String, dynamic>>[];
                             });
                             unawaited(_loadTis());
                           },
@@ -307,6 +310,16 @@ class _CpuPageState extends State<CpuPage> {
                   ),
                 ),
                 const SizedBox(height: 14),
+                if (_tis.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 24),
+                    child: Center(
+                      child: Text('正在读取该核心的频率驻留…',
+                          style: AppTextStyle.footnote.of(context)
+                              .copyWith(color: scheme.onSurfaceVariant)),
+                    ),
+                  )
+                else ...[
                 SizedBox(
                   height: 112,
                   child: Row(
@@ -371,6 +384,7 @@ class _CpuPageState extends State<CpuPage> {
                   '当前 ${currentTisFreq > 0 ? '$currentTisFreq MHz' : '—'} 高亮 · 上为驻留百分比 · 下为 MHz',
                   style: AppTextStyle.caption2.of(context).copyWith(color: scheme.onSurfaceVariant),
                 ),
+                ],
               ],
             ),
           ),
@@ -388,9 +402,9 @@ class _CpuPageState extends State<CpuPage> {
                 ),
               InfoRow(
                 label: '降频事件',
-                value: (asInt(store.battery['thermalStatus']) ?? asInt(f['thermalStatus']) ?? 0) >= 2
+                value: (asInt(f['thermalStatus']) ?? 0) >= 2
                     ? '热限频中'
-                    : '无',
+                    : (store.battery['isCharging'] == true ? '限频中（快充）' : '无'),
               ),
             ],
           ),
