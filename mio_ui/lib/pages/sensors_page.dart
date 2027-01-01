@@ -170,10 +170,10 @@ class _SensorsPageState extends State<SensorsPage> {
     for (final key in keys) {
       final list = groups[key]!;
       children.add(
-        generateSection(
+        mioAnimatedSection(
           title: '$key (${list.length})',
           items: [
-            for (final s in list) _buildSensorRow(context, s),
+            for (final (i, s) in list.indexed) _buildSensorRow(context, s, i),
           ],
         ),
       );
@@ -197,7 +197,7 @@ class _SensorsPageState extends State<SensorsPage> {
     );
   }
 
-  Widget _buildSensorRow(BuildContext context, Map<String, dynamic> s) {
+  Widget _buildSensorRow(BuildContext context, Map<String, dynamic> s, [int index = 0]) {
     final type = asInt(s['type']) ?? -1;
     final values = _valuesOf(widget.store, s, type);
     final scheme = context.colorScheme;
@@ -205,6 +205,7 @@ class _SensorsPageState extends State<SensorsPage> {
         ? '无实时值'
         : values.take(3).map((v) => v.toStringAsFixed(v.abs() >= 100 ? 1 : 3)).join('  ');
     return MioListItem(
+      key: ValueKey('sensor_${s['stringType'] ?? type}_${s['name'] ?? ''}_$index'),
       title: Text('${s['name'] ?? 'Sensor #$type'}', maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: Text(
         '${_shortType(s['stringType'])} · ${s['vendor'] ?? '未知厂商'}',
@@ -273,7 +274,7 @@ class _SensorsPageState extends State<SensorsPage> {
                     ],
                   ),
                 ),
-                generateSection(
+                mioAnimatedSection(
                   title: '参数规格',
                   items: [
                     MioListItem(title: const Text('类型编号 (type)'), trailing: Text('$type')),

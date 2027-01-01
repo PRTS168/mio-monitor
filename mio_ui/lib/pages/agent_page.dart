@@ -86,7 +86,7 @@ class _AgentPageState extends State<AgentPage> {
           ),
         ),
 
-        generateSection(
+        mioAnimatedSection(
           title: '身份与权限',
           items: [
             MioListItem(
@@ -110,7 +110,7 @@ class _AgentPageState extends State<AgentPage> {
           ],
         ),
 
-        generateSection(
+        mioAnimatedSection(
           title: '守护与保活',
           items: [
             MioListItem(
@@ -143,18 +143,20 @@ class _AgentPageState extends State<AgentPage> {
           ],
         ),
 
-        generateSection(
+        mioAnimatedSection(
           title: '已连接监控端 (${clients.length})',
           last: true,
           footer: '被监控模式只向局域网监控端发送本机只读传感器与遥测快照。',
           items: [
             if (clients.isEmpty)
               const MioListItem(
+                key: ValueKey('agent_clients_empty'),
                 title: Text('暂无已连接的监控端'),
                 subtitle: Text('在另一台设备上打开“监控其他设备”即可发现并连接本机'),
               ),
-            for (final c in clients)
+            for (final (i, c) in clients.indexed)
               Builder(
+                key: ValueKey('agent_client_${asMap(c)['host'] ?? asMap(c)['ip'] ?? i}'),
                 builder: (context) {
                   final cm = asMap(c);
                   final host = cm['host']?.toString() ?? cm['ip']?.toString() ?? c.toString();

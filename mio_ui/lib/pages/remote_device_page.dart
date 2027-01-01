@@ -199,7 +199,7 @@ class RemoteDevicePage extends StatelessWidget {
               caption: 'SoC ${info['socName'] ?? info['soc'] ?? '—'}',
             ),
           ),
-          generateSection(
+          mioAnimatedSection(
             title: '设备信息',
             items: [
               MioListItem(title: const Text('型号 / 品牌'), trailing: Text('${info['brand'] ?? ''} ${info['model'] ?? ''}'.trim())),
@@ -210,19 +210,24 @@ class RemoteDevicePage extends StatelessWidget {
             ],
           ),
           if (cooling.isNotEmpty)
-            generateSection(
+            mioAnimatedSection(
               title: '远端热缓解设备',
               items: [
-                for (final c in cooling)
-                  MioListItem(title: Text('${c['name']}'), trailing: Text('${c['cur']} / ${c['max']} (${asBool(c['active']) ? '工作' : '停止'})')),
+                for (final (i, c) in cooling.indexed)
+                  MioListItem(
+                    key: ValueKey('remote_cool_${c['name']}_$i'),
+                    title: Text('${c['name']}'),
+                    trailing: Text('${c['cur']} / ${c['max']} (${asBool(c['active']) ? '工作' : '停止'})'),
+                  ),
               ],
             ),
           if (temps.isNotEmpty)
-            generateSection(
+            mioAnimatedSection(
               title: '远端 HAL 温度 (${temps.length})',
               items: [
-                for (final h in temps)
+                for (final (i, h) in temps.indexed)
                   MioListItem(
+                    key: ValueKey('remote_hal_${h['name']}_${h['type']}_$i'),
                     title: Text('${h['name']}'),
                     subtitle: Text('${h['type'] ?? ''}'),
                     trailing: Text('${fmtNum(asDouble(h['tempC']), 1)}°C', style: AppTextStyle.body.of(context).toTabular.copyWith(color: tempColorOf(context, asDouble(h['tempC'])))),

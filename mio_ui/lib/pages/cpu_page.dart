@@ -55,7 +55,8 @@ class _CoreItem {
 
 class _CpuPageState extends State<CpuPage> {
   int _tisCore = 0;
-  List<Map<String, dynamic>> _tis = const <Map<String, dynamic>>[];
+  final Map<int, List<Map<String, dynamic>>> _tisByCore =
+      <int, List<Map<String, dynamic>>>{};
   Timer? _tisTimer;
   int _tisReq = 0;
 
@@ -75,9 +76,9 @@ class _CpuPageState extends State<CpuPage> {
     try {
       final rows = await widget.store.getTimeInState(core);
       if (!mounted || req != _tisReq) return;
-      setState(() => _tis = rows);
+      setState(() => _tisByCore[core] = rows);
     } catch (_) {
-      // Keep the previous bars; next timer tick retries.
+      // Keep the last rows for this core; next timer tick retries.
     }
   }
 
@@ -146,7 +147,8 @@ class _CpuPageState extends State<CpuPage> {
       roles.putIfAbsent(c.shortLabel, () => c.color);
     }
 
-    final tisMaxRatio = _tis.fold<double>(0.01, (a, r) {
+    final tis = _tisByCore[_tisCore] ?? const <Map<String, dynamic>>[];
+    final tisMaxRatio = tis.fold<double>(0.01, (a, r) {
       final v = asDouble(r['ratio']) ?? 0.0;
       return v > a ? v : a;
     });
@@ -310,81 +312,95 @@ class _CpuPageState extends State<CpuPage> {
                   ),
                 ),
                 const SizedBox(height: 14),
-                if (_tis.isEmpty)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 24),
-                    child: Center(
-                      child: Text('正在读取该核心的频率驻留…',
-                          style: AppTextStyle.footnote.of(context)
-                              .copyWith(color: scheme.onSurfaceVariant)),
-                    ),
-                  )
-                else ...[
-                SizedBox(
-                  height: 112,
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      for (final r in _tis) ...[
-                        Expanded(
+                FadeThroughBox(
+                  alignment: Alignment.topLeft,
+                  child: tis.isEmpty
+                      ? SizedBox(
+                          key: ValueKey<String>('tis_empty_$_tisCore'),
+                          width: double.infinity,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 24),
+                            child: Center(
+                              child: Text('正在读取该核心的频率驻留…',
+                                  style: AppTextStyle.footnote.of(context)
+                                      .copyWith(color: scheme.onSurfaceVariant)),
+                            ),
+                          ),
+                        )
+                      : SizedBox(
+                          key: ValueKey<String>('tis_bars_$_tisCore'),
+                          width: double.infinity,
                           child: Column(
-                            mainAxisAlignment: MainAxisAlignment.end,
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(
-                                '${((asDouble(r['ratio']) ?? 0) * 100).toStringAsFixed((asDouble(r['ratio']) ?? 0) > 0.1 ? 0 : 1)}',
-                                style: AppTextStyle.caption2.of(context)
-                                    .copyWith(color: scheme.onSurfaceVariant, fontSize: 9),
-                              ),
-                              const SizedBox(height: 2),
-                              Expanded(
-                                child: LayoutBuilder(
-                                  builder: (context, cons) {
-                                    final ratio = ((asDouble(r['ratio']) ?? 0) / tisMaxRatio).clamp(0.0, 1.0);
-                                    final h = (cons.maxHeight * ratio).clamp(3.0, cons.maxHeight);
-                                    final isCur = (asDouble(r['freqMHz'])?.toInt() ?? 0) == currentTisFreq && currentTisFreq > 0;
-                                    return Align(
-                                      alignment: Alignment.bottomCenter,
-                                      child: Container(
-                                        height: h,
-                                        margin: const EdgeInsets.symmetric(horizontal: 1.5),
-                                        decoration: BoxDecoration(
-                                          color: isCur ? scheme.primary : scheme.primary.opacity30,
-                                          borderRadius: const BorderRadius.vertical(top: Radius.circular(3)),
+                              SizedBox(
+                                height: 112,
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.end,
+                                  children: [
+                                    for (final r in tis) ...[
+                                      Expanded(
+                                        child: Column(
+                                          mainAxisAlignment: MainAxisAlignment.end,
+                                          children: [
+                                            Text(
+                                              '${((asDouble(r['ratio']) ?? 0) * 100).toStringAsFixed((asDouble(r['ratio']) ?? 0) > 0.1 ? 0 : 1)}',
+                                              style: AppTextStyle.caption2.of(context)
+                                                  .copyWith(color: scheme.onSurfaceVariant, fontSize: 9),
+                                            ),
+                                            const SizedBox(height: 2),
+                                            Expanded(
+                                              child: LayoutBuilder(
+                                                builder: (context, cons) {
+                                                  final ratio = ((asDouble(r['ratio']) ?? 0) / tisMaxRatio).clamp(0.0, 1.0);
+                                                  final h = (cons.maxHeight * ratio).clamp(3.0, cons.maxHeight);
+                                                  final isCur = (asDouble(r['freqMHz'])?.toInt() ?? 0) == currentTisFreq && currentTisFreq > 0;
+                                                  return Align(
+                                                    alignment: Alignment.bottomCenter,
+                                                    child: Container(
+                                                      height: h,
+                                                      margin: const EdgeInsets.symmetric(horizontal: 1.5),
+                                                      decoration: BoxDecoration(
+                                                        color: isCur ? scheme.primary : scheme.primary.opacity30,
+                                                        borderRadius: const BorderRadius.vertical(top: Radius.circular(3)),
+                                                      ),
+                                                    ),
+                                                  );
+                                                },
+                                              ),
+                                            ),
+                                          ],
                                         ),
                                       ),
-                                    );
-                                  },
+                                    ],
+                                  ],
                                 ),
+                              ),
+                              const SizedBox(height: 6),
+                              Row(
+                                children: [
+                                  for (final r in tis)
+                                    Expanded(
+                                      child: Text(
+                                        '${asDouble(r['freqMHz'])?.toInt() ?? 0}',
+                                        textAlign: TextAlign.center,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.clip,
+                                        style: AppTextStyle.caption2.of(context)
+                                            .copyWith(color: scheme.onSurfaceVariant, fontSize: 9),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                '当前 ${currentTisFreq > 0 ? '$currentTisFreq MHz' : '—'} 高亮 · 上为驻留百分比 · 下为 MHz',
+                                style: AppTextStyle.caption2.of(context).copyWith(color: scheme.onSurfaceVariant),
                               ),
                             ],
                           ),
                         ),
-                      ],
-                    ],
-                  ),
                 ),
-                const SizedBox(height: 6),
-                Row(
-                  children: [
-                    for (final r in _tis)
-                      Expanded(
-                        child: Text(
-                          '${asDouble(r['freqMHz'])?.toInt() ?? 0}',
-                          textAlign: TextAlign.center,
-                          maxLines: 1,
-                          overflow: TextOverflow.clip,
-                          style: AppTextStyle.caption2.of(context)
-                              .copyWith(color: scheme.onSurfaceVariant, fontSize: 9),
-                        ),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  '当前 ${currentTisFreq > 0 ? '$currentTisFreq MHz' : '—'} 高亮 · 上为驻留百分比 · 下为 MHz',
-                  style: AppTextStyle.caption2.of(context).copyWith(color: scheme.onSurfaceVariant),
-                ),
-                ],
               ],
             ),
           ),

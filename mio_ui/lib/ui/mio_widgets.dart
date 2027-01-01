@@ -226,6 +226,32 @@ class _MioPageScaffoldState extends State<MioPageScaffold> {
   }
 }
 
+/// [generateAnimatedSection] with automatic stable keys for static rows.
+///
+/// prism_ui's [AnimatedEntries] places grouped rows by their key: unkeyed rows
+/// all share `null` and collapse into one corner slot, breaking the grouped
+/// list surface. Static rows get a positional slot key here; dynamic rows must
+/// carry their own stable key (monitor devices, agent clients, sensor rows and
+/// remote cooling/HAL rows already do).
+Widget mioAnimatedSection({
+  String? title,
+  required List<Widget> items,
+  String? footer,
+  bool last = false,
+}) {
+  return generateAnimatedSection(
+    title: title,
+    footer: footer,
+    last: last,
+    items: <Widget>[
+      for (var i = 0; i < items.length; i++)
+        items[i].key == null
+            ? KeyedSubtree(key: ValueKey<String>('mio_slot_$i'), child: items[i])
+            : items[i],
+    ],
+  );
+}
+
 /// Joins custom cards vertically with 12dp breathing room.
 List<Widget> cardColumn(Iterable<Widget> cards, {double gap = 12}) {
   final list = cards.toList(growable: false);
@@ -236,7 +262,89 @@ List<Widget> cardColumn(Iterable<Widget> cards, {double gap = 12}) {
   }
   return out;
 }
-/// A rounded Card group matching listGroup corner radius (26) with an optional
+/// prism_ui [Card] standing on an original [LiquidGlass] pane.
+///
+/// Keeps everything the original Card does on top of the glass: PressSurface
+/// ink, keyboard focus ring, hover shade and the Android press sparkles
+/// ([PressLook.ink]). The pane refracts whatever lies behind the card (page
+/// artwork and its scrim) and runs FlClash's iOS-27 press glow in sync with
+/// PressSurface's pressed state. Falls back to an opaque Card when glass is
+/// turned off at the app level.
+class MioGlassCard extends StatefulWidget {
+  const MioGlassCard({
+    super.key,
+    required this.child,
+    this.onPressed,
+    this.padding,
+    this.radius = AppCorner.listGroup,
+  });
+
+  final Widget child;
+  final VoidCallback? onPressed;
+  final EdgeInsets? padding;
+  final double radius;
+
+  @override
+  State<MioGlassCard> createState() => _MioGlassCardState();
+}
+
+class _MioGlassCardState extends State<MioGlassCard> {
+  final WidgetStatesController _states = WidgetStatesController();
+  bool _pressed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _states.addListener(_onStates);
+  }
+
+  void _onStates() {
+    final pressed = _states.value.contains(WidgetState.pressed);
+    if (pressed != _pressed && mounted) setState(() => _pressed = pressed);
+  }
+
+  @override
+  void didUpdateWidget(covariant MioGlassCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.onPressed == null) _pressed = false;
+  }
+
+  @override
+  void dispose() {
+    _states.removeListener(_onStates);
+    _states.dispose();
+    super.dispose();
+  }
+
+  // Regular glass as FlClash's own glass buttons use it, tuned shallower at
+  // the rim so a card's padding-sized corners stay sharp behind text.
+  static LiquidGlassStyle _cardStyle(ColorScheme scheme) =>
+      LiquidGlassStyle.regular(scheme).copyWith(refraction: 34, bevel: 16);
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    final glass = LiquidGlassScope.of(context);
+    final card = Card(
+      onPressed: widget.onPressed,
+      statesController: _states,
+      radius: widget.radius,
+      padding: widget.padding,
+      fill: glass ? const Color(0x00000000) : null,
+      child: widget.child,
+    );
+    if (!glass) return card;
+    return LiquidGlass(
+      style: _cardStyle(scheme),
+      borderRadius: BorderRadius.circular(widget.radius),
+      shadows: dockShadows(scheme),
+      pressed: _pressed,
+      child: card,
+    );
+  }
+}
+
+/// A rounded Card group matching listGroup corner radius with an optional
 /// title header and trailing widget.
 class SectionCard extends StatelessWidget {
   const SectionCard({
@@ -261,9 +369,8 @@ class SectionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = context.colorScheme;
-    Widget card = Card(
+    Widget card = MioGlassCard(
       onPressed: onPressed,
-      radius: AppCorner.listGroup,
       padding: padding ?? const EdgeInsets.fromLTRB(16, 14, 16, 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -344,9 +451,8 @@ class HeroMetricCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = context.colorScheme;
     final color = accent ?? scheme.primary;
-    Widget card = Card(
+    Widget card = MioGlassCard(
       onPressed: onPressed,
-      radius: AppCorner.listGroup,
       padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -460,9 +566,8 @@ class MiniStatCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = context.colorScheme;
     final color = accent ?? scheme.primary;
-    return Card(
+    return MioGlassCard(
       onPressed: onPressed,
-      radius: AppCorner.listGroup,
       padding: const EdgeInsets.fromLTRB(14, 13, 14, 13),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

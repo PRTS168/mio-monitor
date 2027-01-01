@@ -99,7 +99,7 @@ class _MonitorPageState extends State<MonitorPage> {
         ),
       ],
       children: [
-        generateSection(
+        mioAnimatedSection(
           title: '局域网发现',
           items: [
             MioListItem(
@@ -138,13 +138,14 @@ class _MonitorPageState extends State<MonitorPage> {
           ],
         ),
 
-        generateSection(
+        mioAnimatedSection(
           title: '设备列表 (${devices.length})',
           last: true,
           footer: '点击设备卡片进入“设备详情”整页查看完整硬件指标。',
           items: [
             if (devices.isEmpty)
               MioListItem(
+                key: const ValueKey('monitor_devices_empty'),
                 leading: const GlyphIcon(AppGlyphs.wifiOff),
                 title: const Text('暂未发现被监控设备'),
                 subtitle: const Text('确保另一台设备已在“被监控模式”中启动服务，或手动添加 IP'),
@@ -203,6 +204,7 @@ class _MonitorPageState extends State<MonitorPage> {
                 : ((snap['shizukuAuthorized'] == true || snap['shizukuActive'] == true) ? 'S' : '免提权')));
 
     return SectionCard(
+      key: ValueKey('monitor_device_${key.isNotEmpty ? key : '$displayName@${d['host']}:${d['port']}'}'),
       onPressed: () {
         mioPushFullPage(RemoteDevicePage(store: store, deviceKey: key));
       },

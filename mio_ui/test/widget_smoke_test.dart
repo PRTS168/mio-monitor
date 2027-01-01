@@ -5,6 +5,7 @@ import 'package:mio_ui/app.dart';
 import 'package:mio_ui/pages/monitor_page.dart';
 import 'package:mio_ui/state/mio_store.dart';
 import 'package:mio_ui/ui/mio_overlays.dart';
+import 'package:mio_ui/ui/mio_widgets.dart';
 
 MioStore _demoStore() {
   final store = MioStore();
@@ -235,6 +236,44 @@ void main() {
     expect(find.textContaining('680MHz'), findsOneWidget);
     expect(find.text('未命名设备'), findsNothing);
     expect(find.text('在线'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Cards use original LiquidGlass panes and original animated sections', (tester) async {
+    tester.view.physicalSize = const Size(420, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final store = _demoStore();
+    addTearDown(store.dispose);
+
+    await tester.pumpWidget(MioApp(store: store));
+    await _pumpSettled(tester);
+
+    // Every MioGlassCard wraps a prism_ui Card in an original LiquidGlass pane
+    // (glass is normalized to ultra even though the pref says off).
+    final firstSection = find.byType(SectionCard).first;
+    expect(
+      find.descendant(of: firstSection, matching: find.byType(LiquidGlass)),
+      findsOneWidget,
+    );
+    expect(find.byType(MioGlassCard), findsWidgets);
+
+    // Settings lists are built with prism_ui's animated section pipeline.
+    await tester.tap(find.byTooltip('设置').last, warnIfMissed: false);
+    await _pumpSettled(tester, 6);
+    expect(find.byType(AnimatedEntries), findsWidgets);
+    expect(tester.takeException(), isNull);
+
+    // CPU time-in-state swaps through prism_ui's FadeThroughBox.
+    final ctx = mioRootNavigatorKey.currentContext!;
+    Navigator.of(ctx).pop();
+    await _pumpSettled(tester, 5);
+    await tester.tap(find.text('CPU').last, warnIfMissed: false);
+    await _pumpSettled(tester, 5);
+    await tester.drag(find.text('CPU 核心'), const Offset(0, -1400));
+    await _pumpSettled(tester, 6);
+    expect(find.byType(FadeThroughBox), findsWidgets);
     expect(tester.takeException(), isNull);
   });
 

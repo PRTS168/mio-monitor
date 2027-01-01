@@ -51,7 +51,7 @@ class SettingsPage extends StatelessWidget {
       bottom: 32,
       children: [
         // 1. 外观
-        generateSection(
+        mioAnimatedSection(
           title: '外观',
           items: [
             MioListItem.open(
@@ -100,7 +100,7 @@ class SettingsPage extends StatelessWidget {
         ),
 
         // 2. 提权通道
-        generateSection(
+        mioAnimatedSection(
           title: '提权通道',
           footer: '纯只读采集：授权仅用于读取受内核 SELinux 保护的硬件节点，绝不写入或修改系统调度参数。',
           items: [
@@ -142,7 +142,7 @@ class SettingsPage extends StatelessWidget {
         ),
 
         // 3. 局域网双模式
-        generateSection(
+        mioAnimatedSection(
           title: '局域网双模式',
           items: [
             MioListItem.open(
@@ -163,7 +163,7 @@ class SettingsPage extends StatelessWidget {
         ),
 
         // 4. 采样与保活
-        generateSection(
+        mioAnimatedSection(
           title: '采样',
           items: [
             MioListItem(
@@ -185,7 +185,7 @@ class SettingsPage extends StatelessWidget {
         ),
 
         // 5. 数据
-        generateSection(
+        mioAnimatedSection(
           title: '数据',
           items: [
             MioListItem(
@@ -216,7 +216,7 @@ class SettingsPage extends StatelessWidget {
         ),
 
         // 6. 设备信息（内嵌在设置页）
-        generateSection(
+        mioAnimatedSection(
           title: '设备信息',
           items: [
             _infoItem(context, '品牌', '${device['manufacturer'] ?? device['brand'] ?? '—'}'),
@@ -234,7 +234,7 @@ class SettingsPage extends StatelessWidget {
         ),
 
         // 7. 关于（不含 iQOO / OriginOS 实验功能）
-        generateSection(
+        mioAnimatedSection(
           title: '关于',
           last: true,
           items: [

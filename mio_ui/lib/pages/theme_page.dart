@@ -547,7 +547,7 @@ class _CustomColorPickerState extends State<_CustomColorPicker> {
             _previewScreen(Brightness.dark),
           ],
         ),
-        generateSection(
+        mioAnimatedSection(
           title: 'HSV 色彩调节',
           items: [
             _sliderTile(

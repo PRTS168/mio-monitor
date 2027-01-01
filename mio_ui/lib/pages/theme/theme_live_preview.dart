@@ -169,8 +169,8 @@ class _ThemeLivePreviewState extends State<ThemeLivePreview> with SingleTickerPr
           child: TweenAnimationBuilder<ColorScheme>(
             tween: _ColorSchemeTween(end: colorScheme),
             duration: _duration,
-            builder: (_, cs, _) => AnimatedSwitcher(
-              duration: _duration,
+            builder: (_, cs, _) => FadeThroughBox(
+              alignment: Alignment.center,
               child: AnimatedBuilder(
                 key: ValueKey((floatingBar, liquidGlass)),
                 animation: _slideCurve,
