@@ -50,7 +50,7 @@ void main() {
       expect(store.themeMode, 'system');
       expect(store.glassQuality, 'ultra');
       expect(store.floatingBar, isTrue);
-      expect(store.tabAnimation, 'fade');
+      expect(store.tabAnimation, 'slide');
       expect(store.textScale, 1.0);
       store.dispose();
     });

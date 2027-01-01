@@ -323,6 +323,7 @@ class MioListItem<T> extends StatelessWidget {
       }
       return OpenContainer<dynamic>(
         clipBehavior: Clip.none,
+        transition: OpenContainerTransition.zoom,
         closedShape: _closedShapeOf(context, position),
         closedBuilder: (context, action) => _buildRow(
           context,

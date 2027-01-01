@@ -26,7 +26,6 @@ object AppPreferences {
         val legacyGlass = ctx.getSharedPreferences(LEGACY_GLASS, Context.MODE_PRIVATE)
             .getInt("glass_level", 0)
         val defaultGlass = when (legacyGlass) {
-            2 -> "off"
             1 -> "standard"
             else -> "ultra"
         }
@@ -38,11 +37,12 @@ object AppPreferences {
         m["seedColor"] = sp.getInt("seedColor", 0xFF2B6CB0.toInt())
         m["colorStyle"] = sp.getString("colorStyle", "soft") ?: "soft"
         m["pureBlack"] = sp.getBoolean("pureBlack", false)
-        m["glassQuality"] = sp.getString("glassQuality", defaultGlass) ?: defaultGlass
+        m["glassQuality"] = sp.getString("glassQuality", defaultGlass).let { if (it == "off" || it == null) "ultra" else it }
         m["floatingBar"] = sp.getBoolean("floatingBar", true)
-        m["tabAnimation"] = sp.getString("tabAnimation", "fade") ?: "fade"
+        m["tabAnimation"] = sp.getString("tabAnimation", "slide") ?: "slide"
         m["reduceMotion"] = sp.getBoolean("reduceMotion", false)
         m["showArtwork"] = sp.getBoolean("showArtwork", true)
+        m["artworkSize"] = sp.getString("artworkSize", "medium") ?: "medium"
         m["customTextScale"] = sp.getBoolean("customTextScale", false)
         m["textScale"] = sp.getFloat("textScale", 1.0f).toDouble()
         m["onboardDone"] = sp.getBoolean("onboardDone", legacyOnboard)
@@ -104,9 +104,10 @@ object AppPreferences {
             "pureBlack" -> false
             "glassQuality" -> "ultra"
             "floatingBar" -> true
-            "tabAnimation" -> "fade"
+            "tabAnimation" -> "slide"
             "reduceMotion" -> false
             "showArtwork" -> true
+            "artworkSize" -> "medium"
             "customTextScale" -> false
             "textScale" -> 1.0
             "onboardDone" -> false

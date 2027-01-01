@@ -1,0 +1,268 @@
+import 'package:flutter/widgets.dart';
+import 'package:prism_ui/prism_ui.dart';
+import 'package:prism_ui/icons/glyph_icon.dart';
+
+import '../bridge/mio_bridge.dart';
+import '../state/mio_store.dart';
+import '../ui/icons/app_glyphs.dart';
+import '../ui/mio_list_item.dart';
+import '../ui/mio_overlays.dart';
+import '../ui/mio_widgets.dart';
+import 'remote_device_page.dart';
+
+/// 监控端（分支 MonitorScreen 整页布局，设置页“监控其他设备”进入）：
+/// 扫描与自动连接开关 + 手动添加 IP + 富信息设备卡片列表（点击进设备详情整页）
+class MonitorPage extends StatefulWidget {
+  const MonitorPage({super.key, required this.store});
+
+  final MioStore store;
+
+  @override
+  State<MonitorPage> createState() => _MonitorPageState();
+}
+
+class _MonitorPageState extends State<MonitorPage> {
+  @override
+  void initState() {
+    super.initState();
+    if (!widget.store.remoteScanning) {
+      widget.store.startMonitorScan();
+    }
+  }
+
+  Future<void> _addManual(BuildContext context) async {
+    final controller = TextEditingController();
+    final confirmed = await showFloatingDialog<bool>(
+      context: context,
+      child: Builder(
+        builder: (dialogCtx) => AlertDialog(
+          title: '手动添加设备',
+          hasFields: true,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                '输入被监控设备的局域网 IP 与端口（默认端口 45810）',
+                style: AppTextStyle.footnote.of(context).copyWith(color: context.colorScheme.onSurfaceVariant),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: controller,
+                autofocus: true,
+                decoration: const InputDecoration(hintText: '192.168.31.100 或 :45810'),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(controller.text.trim().isNotEmpty),
+              child: const Text('添加'),
+            ),
+          ],
+        ),
+      ),
+    );
+    final text = controller.text.trim();
+    if (confirmed != true || text.isEmpty) return;
+    var host = text;
+    var port = 45810;
+    if (text.contains(':')) {
+      final parts = text.split(':');
+      host = parts[0].trim();
+      port = int.tryParse(parts[1].trim()) ?? 45810;
+    }
+    if (mounted) {
+      final msg = await widget.store.manualAddDevice(host, port);
+      showMioBanner(msg);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final store = widget.store;
+    final remote = store.remote;
+    final devices = store.remoteDevices;
+
+    return MioPageScaffold(
+      title: '监控端',
+      store: store,
+      actions: [
+        IconButtonData(
+          glyph: AppGlyphs.add,
+          tooltip: '添加设备',
+          onPressed: () => _addManual(context),
+        ),
+      ],
+      children: [
+        generateSection(
+          title: '局域网发现',
+          items: [
+            MioListItem(
+              leading: const GlyphIcon(AppGlyphs.radar),
+              title: const Text('mDNS 自动发现'),
+              subtitle: Text(store.remoteScanning ? '正在扫描局域网中的 Agent 服务…' : '扫描已暂停'),
+              trailing: mioChoiceTrailing(context, store.remoteScanning ? '停止扫描' : '开始扫描'),
+              onTap: () async {
+                if (store.remoteScanning) {
+                  await store.stopMonitorScan();
+                } else {
+                  await store.startMonitorScan();
+                }
+                if (mounted) setState(() {});
+              },
+            ),
+            MioListItem.toggle(
+              title: const Text('自动连接已发现设备'),
+              subtitle: const Text('发现新 Agent 后自动建立监控会话'),
+              value: asBool(remote['autoConnect']),
+              onChanged: (v) => store.setMonitorAutoConnect(v),
+            ),
+            MioListItem.toggle(
+              title: const Text('断线自动重连'),
+              subtitle: const Text('连接中断后自动恢复监控会话'),
+              value: asBool(remote['autoReconnect'], true),
+              onChanged: (v) => store.setMonitorAutoReconnect(v),
+            ),
+            MioListItem(
+              leading: const GlyphIcon(AppGlyphs.addCircle),
+              title: const Text('手动添加 IP 地址'),
+              subtitle: const Text('跨网段或 mDNS 受限时直接指定 IP:端口'),
+              trailing: mioChoiceTrailing(context, '添加'),
+              onTap: () => _addManual(context),
+            ),
+          ],
+        ),
+
+        generateSection(
+          title: '设备列表 (${devices.length})',
+          last: true,
+          footer: '点击设备卡片进入“设备详情”整页查看完整硬件指标。',
+          items: [
+            if (devices.isEmpty)
+              MioListItem(
+                leading: const GlyphIcon(AppGlyphs.wifiOff),
+                title: const Text('暂未发现被监控设备'),
+                subtitle: const Text('确保另一台设备已在“被监控模式”中启动服务，或手动添加 IP'),
+                onTap: () => _addManual(context),
+              ),
+            for (final d in devices) _buildDeviceCard(context, d),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDeviceCard(BuildContext context, Map<String, dynamic> d) {
+    final scheme = context.colorScheme;
+    final store = widget.store;
+    final key = d['key']?.toString() ?? '';
+    final state = d['state']?.toString() ?? 'IDLE';
+    final online = state == 'ONLINE' || state == 'CONNECTED';
+    final connecting = state == 'CONNECTING';
+    final snap = asMap(d['snap']);
+    final bat = asMap(snap['battery']);
+    final gpu = asMap(snap['gpu']);
+    final mem = asMap(snap['mem']);
+
+    final cpu = asDouble(snap['cpuTotalPercent']);
+    final maxT = asDouble(asMap(snap['maxThermal'])['tempC']) ?? asDouble(bat['tempC']);
+    final soc = asInt(bat['capacity']);
+    final gpuMhz = asDouble(gpu['freqMHz'])?.toInt();
+    final memUsed = asDouble(mem['usedPercent']);
+    final pw = asDouble(bat['uiPowerW'])?.abs();
+    final lat = asInt(d['latencyMs']);
+
+    final stateColor = online
+        ? const Color(0xFF18A957)
+        : (connecting ? const Color(0xFFE8930C) : scheme.onSurfaceVariant);
+    final stateText = online ? '在线' : (connecting ? '连接中' : '离线');
+    final priv = snap['rootAvailable'] == true
+        ? 'R'
+        : ((snap['shizukuAuthorized'] == true || snap['shizukuActive'] == true) ? 'S' : '免提权');
+
+    return SectionCard(
+      onPressed: () {
+        mioPushFullPage(RemoteDevicePage(store: store, deviceKey: key));
+      },
+      contextMenuItems: [
+        PopupMenuItem(
+          label: '重新连接',
+          glyph: AppGlyphs.refresh,
+          onPressed: () => store.connectDevice(key),
+        ),
+        PopupMenuItem(
+          label: '移除设备',
+          glyph: AppGlyphs.close,
+          danger: true,
+          onPressed: () => store.removeDevice(key),
+        ),
+      ],
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      d['name']?.toString() ?? '未命名设备',
+                      style: AppTextStyle.headline.of(context, emphasized: true).copyWith(color: scheme.onSurface),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '${d['model']?.toString() ?? ''} · ${d['host'] ?? ''}:${d['port'] ?? 45810}',
+                      style: AppTextStyle.caption1.of(context).copyWith(color: scheme.onSurfaceVariant),
+                    ),
+                  ],
+                ),
+              ),
+              TagBadge(label: priv, color: scheme.primary),
+              const SizedBox(width: 8),
+              Container(width: 7, height: 7, decoration: BoxDecoration(color: stateColor, shape: BoxShape.circle)),
+              const SizedBox(width: 4),
+              Text(stateText, style: AppTextStyle.caption1.of(context).copyWith(color: stateColor)),
+            ],
+          ),
+          const SizedBox(height: 12),
+          // HeroCell 三格：CPU 占用 / 温度 / 电量
+          Row(
+            children: [
+              Expanded(child: MetricCell(label: 'CPU', value: cpu?.toStringAsFixed(0) ?? '—', unit: '%', color: scheme.primary, valueFontSize: 24)),
+              Expanded(child: MetricCell(label: '温度', value: maxT?.toStringAsFixed(1) ?? '—', unit: '°C', color: mioTempColor(context, maxT), valueFontSize: 24)),
+              Expanded(child: MetricCell(label: '电量', value: soc == null ? '—' : '$soc', unit: '%', valueFontSize: 24)),
+            ],
+          ),
+          const SizedBox(height: 10),
+          const Divider(height: 9, thickness: 1),
+          const SizedBox(height: 8),
+          // MiniInfoGrid
+          Row(
+            children: [
+              Expanded(child: Text('GPU ${gpuMhz != null ? '${gpuMhz}MHz' : '—'}', style: AppTextStyle.caption2.of(context).toTabular.copyWith(color: scheme.onSurfaceVariant))),
+              Expanded(child: Text('内存 ${memUsed?.toStringAsFixed(0) ?? '—'}%', style: AppTextStyle.caption2.of(context).toTabular.copyWith(color: scheme.onSurfaceVariant))),
+              Expanded(child: Text('功率 ${pw != null ? '${pw.toStringAsFixed(1)}W' : '—'}', style: AppTextStyle.caption2.of(context).toTabular.copyWith(color: scheme.onSurfaceVariant))),
+              Text(lat != null ? '${lat}ms' : '', style: AppTextStyle.caption2.of(context).toTabular.copyWith(color: scheme.onSurfaceVariant)),
+            ],
+          ),
+          if (!online && !connecting) ...[
+            const SizedBox(height: 10),
+            Align(
+              alignment: Alignment.centerRight,
+              child: FilledButton(
+                onPressed: () => store.connectDevice(key),
+                child: const Text('连接'),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}

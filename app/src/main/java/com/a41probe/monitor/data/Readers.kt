@@ -500,6 +500,33 @@ object CpuReader {
     }
 
     fun governor(): String? = Sysfs.read("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
+
+    /** 只读读取指定核心 cpufreq stats/time_in_state：返回 [(MHz, 驻留占比)]，按频率升序；读不到返回空列表 */
+    fun timeInState(core: Int): List<Pair<Int, Float>> {
+        if (core < 0 || core > 63) return emptyList()
+        val path = "/sys/devices/system/cpu/cpu$core/cpufreq/stats/time_in_state"
+        val raw = Sysfs.read(path)
+            ?: runCatching { ShizukuBridge.exec("cat $path") }.getOrNull()
+            ?: runCatching { RootBridge.exec("cat $path") }.getOrNull()
+            ?: return emptyList()
+        val pairs = ArrayList<Pair<Int, Long>>()
+        var total = 0L
+        for (line in raw.lines()) {
+            val p = line.trim().split(Regex("\\s+"))
+            if (p.size < 2) continue
+            val khz = p[0].toLongOrNull() ?: continue
+            val ticks = p[1].toLongOrNull() ?: continue
+            if (khz <= 0L || ticks <= 0L) continue
+            val mhz = (khz / 1000L).toInt()
+            if (mhz <= 0) continue
+            pairs.add(mhz to ticks)
+            total += ticks
+        }
+        if (pairs.isEmpty() || total <= 0L) return emptyList()
+        val merged = sortedMapOf<Int, Long>()
+        for ((m, t) in pairs) merged[m] = (merged[m] ?: 0L) + t
+        return merged.map { (m, t) -> m to (t.toFloat() / total.toFloat()) }
+    }
 }
 
 /** GPU：占用（免提权 gpubusy 差分）、频率（仅 Root）、温度（Shizuku 批量读 gpuss zone） */

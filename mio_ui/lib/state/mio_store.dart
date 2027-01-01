@@ -46,9 +46,10 @@ class MioStore extends ChangeNotifier {
         'pureBlack': false,
         'glassQuality': 'ultra',
         'floatingBar': true,
-        'tabAnimation': 'fade',
+        'tabAnimation': 'slide',
         'reduceMotion': false,
         'showArtwork': true,
+        'artworkSize': 'medium',
         'customTextScale': false,
         'textScale': 1.0,
         'onboardDone': false,
@@ -117,11 +118,34 @@ class MioStore extends ChangeNotifier {
   int get seedColorRaw => (asInt(prefs['seedColor']) ?? -13931344) & 0xFFFFFFFF;
   String get colorStyle => prefs['colorStyle']?.toString() ?? 'soft';
   bool get pureBlack => asBool(prefs['pureBlack']);
-  String get glassQuality => prefs['glassQuality']?.toString() ?? 'ultra';
+  String get glassQuality {
+    final raw = prefs['glassQuality']?.toString() ?? 'ultra';
+    return raw == 'off' ? 'ultra' : raw;
+  }
   bool get floatingBar => asBool(prefs['floatingBar'], true);
   String get tabAnimation => prefs['tabAnimation']?.toString() ?? 'fade';
   bool get reduceMotion => asBool(prefs['reduceMotion']);
   bool get showArtwork => asBool(prefs['showArtwork'], true);
+
+  /// Reference branch ArtworkSize: off / small(300dp) / medium(420dp) / large(540dp).
+  String get artworkSize {
+    final v = prefs['artworkSize']?.toString() ?? 'medium';
+    if (v == 'off' || v == 'small' || v == 'medium' || v == 'large') return v;
+    return showArtwork ? 'medium' : 'off';
+  }
+
+  double get artworkHeightDp {
+    switch (artworkSize) {
+      case 'small':
+        return 300;
+      case 'medium':
+        return 420;
+      case 'large':
+        return 540;
+      default:
+        return 0;
+    }
+  }
   bool get customTextScale => asBool(prefs['customTextScale']);
   double get textScale => (asDouble(prefs['textScale']) ?? 1.0).clamp(0.8, 1.4);
   bool get onboardDone => asBool(prefs['onboardDone']);
@@ -261,6 +285,15 @@ class MioStore extends ChangeNotifier {
     try {
       await _bridge.call('openUrl', url);
     } catch (_) {}
+  }
+
+  Future<List<Map<String, dynamic>>> getTimeInState(int core) async {
+    try {
+      final res = await _bridge.call('getTimeInState', core);
+      return asList(res).map(asMap).toList(growable: false);
+    } catch (_) {
+      return const <Map<String, dynamic>>[];
+    }
   }
 
   Future<String> exportCsv() async {
@@ -480,7 +513,7 @@ LiquidGlassQuality? mioGlassQualityOf(String raw) {
     case 'standard':
       return LiquidGlassQuality.standard;
     case 'off':
-      return null;
+          return LiquidGlassQuality.ultra;
     default:
       return LiquidGlassQuality.ultra;
   }

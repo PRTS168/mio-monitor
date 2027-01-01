@@ -1,16 +1,16 @@
 import 'package:flutter/widgets.dart';
-import 'package:prism_ui/icons/glyph_icon.dart';
 import 'package:prism_ui/prism_ui.dart';
 
 import '../bridge/mio_bridge.dart';
 import '../state/mio_store.dart';
-import '../ui/icons/app_glyphs.dart';
-import '../ui/icons/mio_glyphs.dart';
-import '../ui/mio_list_item.dart';
-import '../ui/mio_overlays.dart';
 import '../ui/mio_widgets.dart';
-import 'sensors_page.dart';
 
+/// 温度页（分支 ThermalScreen 布局）：
+/// 1. 温度概览（最高结温 / 平均 + 外壳侧热敏；无热区时电池温度打底 + 待解锁提示）
+/// 2. 距温度红线（官方热模块阈值 × HAL 当前温度比例条）
+/// 3. 热缓解动作（thermalStatus 徽章 + 已触发 cooling 项 + 可展开全部 N 项）
+/// 4. 分组热区（按 CPU/GPU/外壳/电池等分组，每组默认 Top-5 可展开）
+/// 5. 全部 N 区 网格 + 底部色阶图例
 class ThermalPage extends StatefulWidget {
   const ThermalPage({super.key, required this.store});
 
@@ -21,307 +21,369 @@ class ThermalPage extends StatefulWidget {
 }
 
 class _ThermalPageState extends State<ThermalPage> {
-  String _filter = 'all';
-  bool _sortByTemp = true;
+  bool _showAllCooling = false;
+  final Set<String> _expandedGroups = <String>{};
+  bool _showAllZones = false;
 
-  bool _matches(String name, double t) {
-    switch (_filter) {
-      case 'cpu':
-        final l = name.toLowerCase();
-        return l.contains('cpu') || l.contains('tsens') || l.contains('soc') || l.contains('cluster') || l.contains('core');
-      case 'gpu':
-        final l = name.toLowerCase();
-        return l.contains('gpu') || l.contains('kgsl');
-      case 'shell':
-        final l = name.toLowerCase();
-        return l.contains('skin') || l.contains('shell') || l.contains('case') || l.contains('board') || l.contains('battery') || l.contains('batt') || l.contains('热') || l.contains('外壳') || l.contains('电池');
-      default:
-        return true;
+  double? _halMatch(Map<String, dynamic> th, List<Map<String, dynamic>> hal) {
+    final name = th['name']?.toString() ?? '';
+    final type = th['type']?.toString() ?? '';
+    for (final h in hal) {
+      if (name.isNotEmpty && h['name'] == name) return asDouble(h['tempC']);
     }
+    for (final h in hal) {
+      if (type.isNotEmpty && h['type'].toString() == type) return asDouble(h['tempC']);
+    }
+    return null;
   }
 
   @override
   Widget build(BuildContext context) {
-    final store = widget.store;
     final scheme = context.colorScheme;
+    final store = widget.store;
+    final f = store.frame;
+    final thermalAll = store.thermalAll;
     final maxT = store.maxThermalC;
-    final avgT = asDouble(store.frame['thermalAvg']);
+    final avgT = asDouble(f['thermalAvg']);
     final shell = store.shellMax;
     final shellT = asDouble(shell?['tempC']);
+    final batT = asDouble(store.battery['tempC']);
+    final tsRaw = asInt(f['thermalStatus']) ?? 0;
+    final cooling = store.cooling;
+    final activeCooling = cooling.where((c) => (asDouble(c['ratio']) ?? 0) > 0 || c['active'] == true).toList();
 
-    final zones = store.thermalAll.where((z) => _matches('${z['name'] ?? ''}', asDouble(z['tempC']) ?? 0)).toList();
-    zones.sort((a, b) {
-      if (_sortByTemp) return (asDouble(b['tempC']) ?? 0).compareTo(asDouble(a['tempC']) ?? 0);
-      return '${a['name']}'.compareTo('${b['name']}');
-    });
+    // Thresholds + HAL matching
+    final thRows = <_ThRow>[];
+    for (final th in store.thresholds) {
+      final throttle = asDouble(th['throttleC']);
+      if (throttle == null || throttle <= 0) continue;
+      final cur = _halMatch(th, store.halTemps);
+      if (cur == null) continue;
+      thRows.add(_ThRow(
+        label: th['typeLabel']?.toString() ?? th['name']?.toString() ?? '热区',
+        cur: cur,
+        throttle: throttle,
+      ));
+      if (thRows.length >= 6) break;
+    }
+
+    // Group zones
+    final groups = <String, List<Map<String, dynamic>>>{};
+    for (final z in thermalAll) {
+      if (z['tempC'] == null) continue;
+      final g = mioZoneGroupOf(z['name']?.toString() ?? '');
+      groups.putIfAbsent(g, () => <Map<String, dynamic>>[]).add(z);
+    }
+    for (final g in groups.keys) {
+      groups[g]!.sort((a, b) => (asDouble(b['tempC']) ?? 0).compareTo(asDouble(a['tempC']) ?? 0));
+    }
 
     return MioPageScaffold(
-      title: '温度与散热',
+      title: '温度',
       store: store,
-      onRefresh: () => store.refresh(force: true),
-      actions: [
-        IconButtonData(
-          glyph: AppGlyphs.sort,
-          tooltip: '排序与筛选',
-          onPressed: null,
-          menuItems: () => [
-            PopupMenuItem(
-              label: '按温度从高到低',
-              checked: _sortByTemp,
-              onPressed: () => setState(() => _sortByTemp = true),
-            ),
-            PopupMenuItem(
-              label: '按名称排序',
-              checked: !_sortByTemp,
-              onPressed: () => setState(() => _sortByTemp = false),
-            ),
-          ],
-        ),
-      ],
+      useShellTopBar: true,
       children: [
+        PageTitleHeader(
+          title: '温度',
+          subtitle: thermalAll.isEmpty ? '电池打底 · 待授权' : '结温 · 外壳 · ${thermalAll.length} 区有效',
+          artAsset: 'mio_thermal.png',
+          showArtwork: store.showArtwork,
+        ),
+
+        // ① 温度概览
         SectionCard(
-          child: Row(
+          title: maxT != null ? '温度概览' : '电池温度',
+          subtitle: maxT != null ? '有效温区 ${thermalAll.length} 个' : '未解锁全部内核热区',
+          trailing: TagBadge(
+            label: store.rootAvailable ? 'R' : (store.shizukuAuthorized ? 'S' : '只读'),
+            color: scheme.primary,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+              if (maxT != null)
+                Row(
                   children: [
-                    Text('热管理与降频状态', style: AppTextStyle.headline.of(context, emphasized: true)),
-                    const SizedBox(height: 6),
-                    Text('共 ${store.thermalAll.length} 个温区 · ${store.cooling.length} 个散热设备', style: AppTextStyle.footnote.of(context).copyWith(color: scheme.onSurfaceVariant)),
-                    const SizedBox(height: 6),
-                    statusPill(context, '最高温区：${store.maxThermalName}', tempColorOf(context, maxT)),
+                    Expanded(
+                      child: MetricCell(
+                        label: '最高结温',
+                        value: maxT.toStringAsFixed(1),
+                        unit: '°C',
+                        sub: store.maxThermalName,
+                        color: mioTempColor(context, maxT),
+                      ),
+                    ),
+                    Expanded(
+                      child: MetricCell(
+                        label: '平均',
+                        value: avgT != null ? avgT.toStringAsFixed(1) : '—',
+                        unit: '°C',
+                        sub: '全有效热区均值',
+                        valueFontSize: 28,
+                      ),
+                    ),
                   ],
+                )
+              else
+                MetricCell(
+                  label: '电池温度（免提权打底）',
+                  value: batT?.toStringAsFixed(1) ?? '—',
+                  unit: '°C',
+                  sub: '授权后可查看 CPU / GPU 内核结温',
+                  color: mioTempColor(context, batT),
                 ),
-              ),
-              mioArt('mio_thermal.png', size: 78, enabled: store.showArtwork),
+              if (shellT != null) ...[
+                const SizedBox(height: 10),
+                const Divider(height: 10, thickness: 1),
+                InfoRow(label: '外壳侧最高', value: shellT.toStringAsFixed(1), unit: '°C', color: mioTempColor(context, shellT)),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text('热敏源 ${shell?['name'] ?? 'skin'} · 背板热敏电阻近似',
+                      style: AppTextStyle.caption2.of(context).copyWith(color: scheme.onSurfaceVariant)),
+                ),
+              ] else if (maxT == null) ...[
+                const SizedBox(height: 12),
+                Text('全部热区 未解锁 — 在右上角设置中授予 Shizuku 或 Root 权限查看。',
+                    style: AppTextStyle.caption1.of(context).copyWith(color: scheme.onSurfaceVariant)),
+              ],
             ],
           ),
         ),
-        const SizedBox(height: 12),
-        miniRow(
-          MiniStatCard(
-            label: '最高温',
-            value: fmtNum(maxT, 1),
-            unit: '°C',
-            glyph: MioGlyphs.thermometer,
-            accent: tempColorOf(context, maxT),
-            caption: store.maxThermalName,
+
+        // ② 距温度红线
+        if (thRows.isNotEmpty)
+          SectionCard(
+            title: '距温度红线',
+            subtitle: '官方热模块阈值',
+            child: Column(
+              children: [
+                for (final r in thRows)
+                  BarRow(
+                    name: r.label,
+                    frac: (r.cur / r.throttle).clamp(0.0, 1.0),
+                    value: '${r.cur.toStringAsFixed(1)}/${r.throttle.toStringAsFixed(0)}°',
+                    color: mioTempColor(context, r.cur),
+                    nameWidth: 96,
+                  ),
+                const SizedBox(height: 6),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text('右侧数值为 当前°C / 红线°C，进度条越接近满格越接近降频阈值',
+                      style: AppTextStyle.caption2.of(context).copyWith(color: scheme.onSurfaceVariant)),
+                ),
+              ],
+            ),
           ),
-          MiniStatCard(
-            label: '平均温',
-            value: fmtNum(avgT, 1),
-            unit: '°C',
-            glyph: MioGlyphs.thermometer,
-            accent: tempColorOf(context, avgT),
-            caption: '全部温区均值',
+
+        // ③ 热缓解动作
+        SectionCard(
+          title: '热缓解动作',
+          subtitle: 'Cooling device 状态',
+          trailing: TagBadge(
+            label: mioThermalStatusText(tsRaw),
+            color: tsRaw == 0 ? const Color(0xFF18A957) : (tsRaw == 1 ? const Color(0xFFE8930C) : const Color(0xFFE5484D)),
           ),
-        ),
-        const SizedBox(height: 10),
-        miniRow(
-          MiniStatCard(
-            label: '外壳温度',
-            value: fmtNum(shellT, 1),
-            unit: '°C',
-            glyph: AppGlyphs.settings,
-            accent: tempColorOf(context, shellT),
-            caption: '${shell?['name'] ?? 'skin-therm'}',
+          child: Column(
+            children: [
+              if (activeCooling.isEmpty && !_showAllCooling)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Text(
+                    cooling.isEmpty ? '未读取到 cooling device 节点' : '当前无触发中的热缓解设备',
+                    style: AppTextStyle.footnote.of(context).copyWith(color: scheme.onSurfaceVariant),
+                  ),
+                )
+              else ...[
+                for (final c in activeCooling)
+                  BarRow(
+                    name: mioCoolingZh(c['name']?.toString() ?? ''),
+                    frac: asDouble(c['ratio']) ?? ((asDouble(c['cur']) ?? 0) / ((asDouble(c['max']) ?? 1).toDouble().clamp(1, 1000))),
+                    value: '${c['cur'] ?? 0}/${c['max'] ?? 0}',
+                    color: (asDouble(c['ratio']) ?? 0) > 0 ? const Color(0xFFE8930C) : scheme.onSurfaceVariant,
+                    nameWidth: 138,
+                  ),
+                MioUnfold(
+                  open: _showAllCooling,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (final c in cooling.where((e) => !activeCooling.contains(e)))
+                        BarRow(
+                          name: mioCoolingZh(c['name']?.toString() ?? ''),
+                          frac: asDouble(c['ratio']) ?? ((asDouble(c['cur']) ?? 0) / ((asDouble(c['max']) ?? 1).toDouble().clamp(1, 1000))),
+                          value: '${c['cur'] ?? 0}/${c['max'] ?? 0}',
+                          color: (asDouble(c['ratio']) ?? 0) > 0 ? const Color(0xFFE8930C) : scheme.onSurfaceVariant,
+                          nameWidth: 138,
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+              if (cooling.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                PressSurface(
+                  fill: Colors.transparent,
+                  shape: AppShape.all(10),
+                  onPressed: () => setState(() => _showAllCooling = !_showAllCooling),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Center(
+                      child: Text(
+                        _showAllCooling ? '收起未触发项' : '查看全部 ${cooling.length} 项 · ${(cooling.length - activeCooling.length)} 项未触发',
+                        style: AppTextStyle.footnote.of(context, emphasized: true).copyWith(color: scheme.primary),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
           ),
-          MiniStatCard(
-            label: '热温度历史',
-            value: fmtNum(store.histDoubles('temp').isEmpty ? null : store.histDoubles('temp').last, 1),
-            unit: '°C',
-            glyph: AppGlyphs.dataUsage,
-            accent: scheme.primary,
-            caption: '电池温度采样轨迹',
-          ),
-        ),
-        const SizedBox(height: 12),
-        ChartCard(
-          title: '核心温度趋势',
-          values: store.histDoubles('temp'),
-          capacity: 60,
-          minScale: 50,
-          color: tempColorOf(context, maxT),
-          revision: store.frameTick,
-          valueText: '${fmtNum(store.histDoubles('temp').isEmpty ? null : store.histDoubles('temp').last, 1)} °C',
         ),
 
-        if (store.cooling.isNotEmpty) ...[
-          const SizedBox(height: 4),
-          SectionCard(
-            title: '散热与风扇档位',
-            trailing: Text('${store.cooling.length} 组', style: AppTextStyle.caption1.of(context).copyWith(color: scheme.onSurfaceVariant)),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                for (final c in store.cooling.take(8)) ...[
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 5),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Text('${c['name']} (#${c['id']})', maxLines: 1, overflow: TextOverflow.ellipsis, style: AppTextStyle.subheadline.of(context)),
-                            ),
-                            Text('${c['cur']} / ${c['max']}', style: AppTextStyle.caption1.of(context).toTabular.copyWith(color: scheme.onSurfaceVariant)),
-                          ],
+        // ④ 分组热区 Top-5 可展开
+        ...[
+          for (final g in groups.entries.toList()..sort((a, b) => b.value.length.compareTo(a.value.length)))
+            SectionCard(
+              title: g.key,
+              subtitle: '${g.value.length} 个热区',
+              trailing: g.value.length > 5
+                  ? PressSurface(
+                      fill: scheme.primary.opacity10,
+                      shape: AppShape.all(10),
+                      onPressed: () {
+                        setState(() {
+                          if (_expandedGroups.contains(g.key)) {
+                            _expandedGroups.remove(g.key);
+                          } else {
+                            _expandedGroups.add(g.key);
+                          }
+                        });
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        child: Text(
+                          _expandedGroups.contains(g.key) ? '收起' : '展开全部',
+                          style: AppTextStyle.caption1.of(context, emphasized: true).copyWith(color: scheme.primary),
                         ),
-                        const SizedBox(height: 6),
-                        LinearProgressIndicator(value: ((asDouble(c['ratio']) ?? 0) / ( (asDouble(c['ratio']) ?? 0) > 1.0 ? 100.0 : 1.0 )).clamp(0.0, 1.0), minHeight: 4),
+                      ),
+                    )
+                  : null,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final z in g.value.take(5))
+                    BarRow(
+                      name: z['name']?.toString() ?? 'zone',
+                      frac: (((asDouble(z['tempC']) ?? 20) - 20) / 30).clamp(0.0, 1.0),
+                      value: '${(asDouble(z['tempC']) ?? 0).toStringAsFixed(1)}°',
+                      color: mioTempColor(context, asDouble(z['tempC'])),
+                      nameWidth: 136,
+                    ),
+                  if (g.value.length > 5)
+                    MioUnfold(
+                      open: _expandedGroups.contains(g.key),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (final z in g.value.skip(5))
+                            BarRow(
+                              name: z['name']?.toString() ?? 'zone',
+                              frac: (((asDouble(z['tempC']) ?? 20) - 20) / 30).clamp(0.0, 1.0),
+                              value: '${(asDouble(z['tempC']) ?? 0).toStringAsFixed(1)}°',
+                              color: mioTempColor(context, asDouble(z['tempC'])),
+                              nameWidth: 136,
+                            ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+        ],
+
+        // ⑤ 全部 N 区 网格
+        SectionCard(
+          title: '全部 ${thermalAll.length} 区',
+          subtitle: '只显示可读温度 · 20–50°C 色阶',
+          trailing: thermalAll.length > 36
+              ? PressSurface(
+                  fill: scheme.primary.opacity10,
+                  shape: AppShape.all(10),
+                  onPressed: () => setState(() => _showAllZones = !_showAllZones),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    child: Text(
+                      _showAllZones ? '收起' : '全部显示',
+                      style: AppTextStyle.caption1.of(context, emphasized: true).copyWith(color: scheme.primary),
+                    ),
+                  ),
+                )
+              : null,
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final z in (_showAllZones ? thermalAll : thermalAll.take(48)))
+                if (asDouble(z['tempC']) != null)
+                  Container(
+                    width: 102,
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+                    decoration: BoxDecoration(
+                      color: mioTempColor(context, asDouble(z['tempC'])).opacity10,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          z['name']?.toString() ?? 'zone',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTextStyle.caption2.of(context).copyWith(color: scheme.onSurfaceVariant, fontSize: 10),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '${(asDouble(z['tempC']) ?? 0).toStringAsFixed(1)}°',
+                          style: AppTextStyle.subheadline.of(context, emphasized: true)
+                              .toTabular
+                              .copyWith(color: mioTempColor(context, asDouble(z['tempC']))),
+                        ),
                       ],
                     ),
                   ),
-                ],
-              ],
-            ),
-          ),
-        ],
-
-        if (store.thresholds.isNotEmpty)
-          generateSection(
-            title: '降频与关机温度阈值',
-            items: [
-              for (final th in store.thresholds.take(10))
-                MioListItem(
-                  title: Text('${th['name']}'),
-                  subtitle: Text('类型 ${th['type'] ?? '—'}'),
-                  trailing: Text(
-                    '${th['throttleC'] ?? '—'}° / ${th['shutdownC'] ?? '—'}°',
-                    style: AppTextStyle.footnote.of(context, emphasized: true).toTabular,
-                  ),
-                ),
             ],
           ),
+        ),
 
+        // 色阶图例
         Padding(
-          padding: const EdgeInsets.only(top: 20),
-          child: SegmentedControl<String>(
-            segments: const [
-              ('all', '全部'),
-              ('cpu', 'CPU/SoC'),
-              ('gpu', 'GPU'),
-              ('shell', '外壳/电池'),
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Container(width: 10, height: 10, decoration: const BoxDecoration(color: Color(0xFFE5484D), shape: BoxShape.circle)),
+              const SizedBox(width: 4),
+              Text('≥42°C 红', style: AppTextStyle.caption2.of(context).copyWith(color: scheme.onSurfaceVariant)),
+              const SizedBox(width: 14),
+              Container(width: 10, height: 10, decoration: const BoxDecoration(color: Color(0xFFE8930C), shape: BoxShape.circle)),
+              const SizedBox(width: 4),
+              Text('≥36°C 橙', style: AppTextStyle.caption2.of(context).copyWith(color: scheme.onSurfaceVariant)),
+              const SizedBox(width: 14),
+              Container(width: 10, height: 10, decoration: const BoxDecoration(color: Color(0xFF18A957), shape: BoxShape.circle)),
+              const SizedBox(width: 4),
+              Text('其余绿', style: AppTextStyle.caption2.of(context).copyWith(color: scheme.onSurfaceVariant)),
             ],
-            value: _filter,
-            onChanged: (v) => setState(() => _filter = v),
           ),
-        ),
-
-        generateSection(
-          title: '内核温区列表 (${zones.length})',
-          actions: [
-            IconButtonData(
-              glyph: AppGlyphs.sort,
-              tooltip: '切换排序',
-              onPressed: () => setState(() => _sortByTemp = !_sortByTemp),
-            ),
-          ],
-          items: [
-            if (zones.isEmpty)
-              const MioListItem(title: const Text('无匹配的温区'), subtitle: const Text('切换上方分类筛选查看其它温区')),
-            for (final z in zones)
-              MioListItem(
-                leading: GlyphIcon(MioGlyphs.thermometer, color: tempColorOf(context, asDouble(z['tempC']))),
-                title: Text('${z['name']}'),
-                subtitle: Text('ID ${z['id'] ?? '—'} · 状态 ${z['state'] ?? '正常'} · 权限 ${z['priv'] ?? 'FREE'}'),
-                trailing: Text(
-                  '${fmtNum(asDouble(z['tempC']), 1)}°C',
-                  style: AppTextStyle.body.of(context, emphasized: true).toTabular.copyWith(color: tempColorOf(context, asDouble(z['tempC']))),
-                ),
-                onTap: () => _showZoneSheet(context, z),
-                contextMenuEnabled: true,
-                contextMenuBuilder: (_) => [
-                  PopupMenuItem(
-                    label: '复制温区温度',
-                    glyph: AppGlyphs.copy,
-                    onPressed: () => copyMioText('${z['name']}: ${fmtNum(asDouble(z['tempC']), 2)}°C'),
-                  ),
-                ],
-              ),
-          ],
-          last: true,
-        ),
-
-        generateSection(
-          title: 'HAL 硬件抽象层温度 (${store.halTemps.length})',
-          items: [
-            if (store.halTemps.isEmpty)
-              const MioListItem(title: const Text('HAL 温度列表为空'), subtitle: const Text('部分机型需 Shizuku / Root 才能读取热 HAL 节点')),
-            for (final h in store.halTemps)
-              MioListItem(
-                title: Text('${h['name']}'),
-                subtitle: Text('${h['typeLabel'] ?? h['type'] ?? ''}'),
-                trailing: Text('${fmtNum(asDouble(h['tempC']), 1)}°C', style: AppTextStyle.body.of(context).toTabular),
-              ),
-          ],
-          last: true,
-        ),
-
-        generateSection(
-          title: '物理传感器',
-          items: [
-            MioListItem.open(
-              leading: const GlyphIcon(AppGlyphs.radar),
-              title: const Text('全量系统传感器实时数值'),
-              subtitle: const Text('加速度、陀螺仪、地磁、光线、气压、接近度等'),
-              builder: (_) => SensorsPage(store: store),
-            ),
-          ],
-          last: true,
         ),
       ],
     );
   }
+}
 
-  void _showZoneSheet(BuildContext context, Map<String, dynamic> z) {
-    showSnapSheet<void>(
-      context,
-      builder: (context, controller) {
-        return AnimatedBuilder(
-          animation: widget.store,
-          builder: (context, _) {
-            // Find updated zone by id/name
-            final id = z['id']?.toString();
-            Map<String, dynamic> cur = z;
-            for (final item in widget.store.thermalAll) {
-              if (item['id']?.toString() == id && item['name'] == z['name']) {
-                cur = item;
-                break;
-              }
-            }
-            final t = asDouble(cur['tempC']);
-            return MioPageScaffold(
-              title: '温区详情',
-              store: widget.store,
-              children: [
-                HeroMetricCard(
-                  title: '${cur['name']}',
-                  value: fmtNum(t, 2),
-                  unit: '°C',
-                  glyph: MioGlyphs.thermometer,
-                  accent: tempColorOf(context, t),
-                  caption: '当前实时采样值（自动刷新）',
-                ),
-                generateSection(
-                  title: '温区属性',
-                  items: [
-                    MioListItem(title: const Text('温区编号'), trailing: Text('${cur['id'] ?? '—'}')),
-                    MioListItem(title: const Text('温区名称'), trailing: Text('${cur['name']}')),
-                    MioListItem(title: const Text('毫摄氏度原始值'), trailing: Text('${cur['tempMC'] ?? '—'}')),
-                    MioListItem(title: const Text('安全阈值'), trailing: Text('${cur['tempSafe'] ?? '—'}°C')),
-                    MioListItem(title: const Text('状态'), trailing: Text('${cur['state'] ?? '正常'}')),
-                    MioListItem(title: const Text('读取权限级别'), trailing: Text('${cur['priv'] ?? 'FREE'}')),
-                  ],
-                  last: true,
-                ),
-              ],
-            );
-          },
-        );
-      },
-    );
-  }
+class _ThRow {
+  _ThRow({required this.label, required this.cur, required this.throttle});
+
+  final String label;
+  final double cur;
+  final double throttle;
 }

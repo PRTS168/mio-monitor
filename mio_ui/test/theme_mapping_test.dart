@@ -23,7 +23,7 @@ void main() {
     });
 
     test('mioGlassQualityOf maps strings to LiquidGlassQuality', () {
-      expect(mioGlassQualityOf('off'), isNull);
+      expect(mioGlassQualityOf('off'), LiquidGlassQuality.ultra);
       expect(mioGlassQualityOf('standard'), LiquidGlassQuality.standard);
       expect(mioGlassQualityOf('ultra'), LiquidGlassQuality.ultra);
       expect(mioGlassQualityOf('unknown'), LiquidGlassQuality.ultra);

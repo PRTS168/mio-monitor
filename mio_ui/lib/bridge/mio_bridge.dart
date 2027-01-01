@@ -506,6 +506,13 @@ class MioDemoEngine {
               '2': [-0.4 + _wave(0.1, 0, 1), 21.3, 0.02],
             }
           : <String, dynamic>{},
+      'cap24': <Map<String, dynamic>>[
+        for (int h = 23; h >= 0; h--)
+          <String, dynamic>{
+            'ts': DateTime.now().millisecondsSinceEpoch - h * 3600000,
+            'cap': (soc - h * 1.1 + 22).clamp(20, 100).toDouble(),
+          },
+      ],
     };
   }
 
@@ -722,6 +729,20 @@ class MioDemoEngine {
           'batteryWhitelisted': batteryWhitelisted,
           'notificationGranted': notificationGranted,
         };
+      case 'getTimeInState':
+        final core = (args as num?)?.toInt() ?? 0;
+        final peaks = <int, int>{0: 1400, 1: 1800, 2: 2200, 3: 2600};
+        final peak = peaks[core % 4] ?? 1800;
+        final steps = <int>[800, 1100, 1400, 1700, 2000, 2300, 2600, 2900, 3200];
+        return <Map<String, dynamic>>[
+          for (final f in steps)
+            <String, dynamic>{
+              'freqMHz': f,
+              'ratio': math.exp(-math.pow(f - peak, 2) / 320000) * 0.42 + 0.02,
+            },
+        ].map((e) {
+          return e;
+        }).toList();
       default:
         return null;
     }

@@ -5,9 +5,10 @@ import 'package:prism_ui/prism_ui.dart';
 
 import 'l10n/mio_ui_l10n.dart';
 import 'pages/battery_page.dart';
+import 'pages/cpu_page.dart';
+import 'pages/dashboard_page.dart';
+import 'pages/gpu_page.dart';
 import 'pages/onboarding_sheet.dart';
-import 'pages/overview_page.dart';
-import 'pages/performance_page.dart';
 import 'pages/settings_page.dart';
 import 'pages/thermal_page.dart';
 import 'shell/mio_shell.dart';
@@ -68,23 +69,32 @@ class _MioAppState extends State<MioApp> with WidgetsBindingObserver {
     super.dispose();
   }
 
-  void _switchToTab(MioTab tab) {
-    _shellController.goTo(tab.index);
+  void _switchTab(MioTab tab) {
+    final idx = kMioNavItems.indexWhere((e) => e.tab == tab);
+    if (idx >= 0) _shellController.goTo(idx);
+  }
+
+  void _openSettings() {
+    mioPushFullPage(SettingsPage(store: widget.store));
   }
 
   Widget _pageFor(BuildContext context, MioTab tab) {
     final store = widget.store;
     switch (tab) {
-      case MioTab.overview:
-        return OverviewPage(store: store, onSwitchTab: _switchToTab);
-      case MioTab.performance:
-        return PerformancePage(store: store);
+      case MioTab.dash:
+        return DashboardPage(
+          store: store,
+          onSwitchTab: _switchTab,
+          onOpenSettings: _openSettings,
+        );
+      case MioTab.cpu:
+        return CpuPage(store: store, onOpenSettings: _openSettings);
+      case MioTab.gpu:
+        return GpuPage(store: store);
       case MioTab.battery:
         return BatteryPage(store: store);
       case MioTab.thermal:
         return ThermalPage(store: store);
-      case MioTab.settings:
-        return SettingsPage(store: store);
     }
   }
 
@@ -131,6 +141,7 @@ class _MioAppState extends State<MioApp> with WidgetsBindingObserver {
       store: widget.store,
       controller: _shellController,
       pageBuilder: _pageFor,
+      onOpenSettings: _openSettings,
     );
   }
 }
@@ -144,8 +155,6 @@ class _MioHomeGate extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (store.ready && store.frame.isNotEmpty) return child;
-    // Cold start: render the shell immediately over demo/bootstrap skeleton or
-    // a calm loading card while native bootstrap returns (usually <150ms).
     if (!store.isDemo && store.frame.isEmpty) {
       return Surface(
         color: SurfaceLevel.page.colorOf(context.colorScheme),

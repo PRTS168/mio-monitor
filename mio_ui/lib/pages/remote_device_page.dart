@@ -39,7 +39,7 @@ class RemoteDevicePage extends StatelessWidget {
     final cooling = asList(snap['cooling']).map(asMap).toList(growable: false);
 
     return MioPageScaffold(
-      title: '远端设备详情',
+      title: '设备详情',
       store: store,
       onRefresh: () async {
         await store.connectDevice(deviceKey);

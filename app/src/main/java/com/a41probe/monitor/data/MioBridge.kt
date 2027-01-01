@@ -265,6 +265,15 @@ class MioBridge(private val activity: Activity) {
                 telemetry.setSensorsActive(active)
                 result.success(true)
             }
+            "getTimeInState" -> {
+                val core = (args as? Number)?.toInt() ?: 0
+                scope.launch {
+                    val rows = withContext(Dispatchers.IO) { CpuReader.timeInState(core) }
+                    result.success(rows.map { (mhz, frac) ->
+                        linkedMapOf<String, Any?>("freqMHz" to mhz, "ratio" to frac.toDouble())
+                    })
+                }
+            }
             "getSensorsList" -> {
                 scope.launch {
                     val list = withContext(Dispatchers.IO) { telemetry.sensorsList() }

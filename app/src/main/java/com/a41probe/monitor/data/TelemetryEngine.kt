@@ -60,6 +60,8 @@ class TelemetryEngine(private val context: Context) {
     private var gpuTempHist: List<Double> = emptyList()
 
     @Volatile private var liveSensors: Map<String, List<Double>> = emptyMap()
+    @Volatile private var cap24Cache: List<Map<String, Any?>> = emptyList()
+    private var lastCap24Read = 0L
     private val sensorSamples = ConcurrentHashMap<Int, DoubleArray>()
     private val sensorLastEmit = ConcurrentHashMap<Int, Long>()
     private var sensorManager: SensorManager? = null
@@ -232,6 +234,15 @@ class TelemetryEngine(private val context: Context) {
         s.gpu.temp0C?.let { gpuTempHist = (gpuTempHist + it.toDouble()).takeLast(max) }
         s.cpuTotalPercent?.let { cpuTotalHist = (cpuTotalHist + it.toDouble()).takeLast(max) }
         runCatching { CapacityHistory.append(System.currentTimeMillis(), s.battery.capacity) }
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastCap24Read >= 60_000L) {
+            lastCap24Read = nowMs
+            runCatching {
+                cap24Cache = CapacityHistory.last24h().map { (ts, cap) ->
+                    linkedMapOf<String, Any?>("ts" to ts, "cap" to cap.toDouble())
+                }
+            }
+        }
     }
 
     fun frameMap(): Map<String, Any?> = synchronized(lock) {
@@ -247,7 +258,7 @@ class TelemetryEngine(private val context: Context) {
         BridgeCodec.snapshot(
             snapshot, lastSuccessAt, isStale,
             freqHist, cpuTotalHist, busyHist, voltHist, curHist, powerHist, tempHist, gpuTempHist,
-            liveSensors, shell,
+            liveSensors, shell, cap24Cache,
         )
     }
 

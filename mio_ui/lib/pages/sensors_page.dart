@@ -79,6 +79,45 @@ class _SensorsPageState extends State<SensorsPage> {
         ),
       ),
       const SizedBox(height: 12),
+      SectionCard(
+        title: '实时通道',
+        subtitle: '正在采集的实时数值流',
+        child: Row(
+          children: [
+            Expanded(
+              child: MetricCell(
+                label: '在线',
+                value: '${store.sensorsList.length}',
+                unit: '只',
+                valueFontSize: 26,
+              ),
+            ),
+            Expanded(
+              child: MetricCell(
+                label: '实时采样',
+                value: '${store.liveSensors.length}',
+                unit: '路',
+                color: scheme.primary,
+                valueFontSize: 26,
+              ),
+            ),
+          ],
+        ),
+      ),
+      if (store.liveSensors.isNotEmpty)
+        SectionCard(
+          title: '实时采样数据',
+          child: Column(
+            children: [
+              for (final e in store.liveSensors.entries.take(8))
+                InfoRow(
+                  label: '传感器类型 ${e.key}',
+                  value: asList(e.value).map((v) => asDouble(v)?.toStringAsFixed(2) ?? '$v').join(' / '),
+                ),
+            ],
+          ),
+        ),
+      const SizedBox(height: 12),
       SearchField(
         controller: _searchController,
         hintText: '搜索传感器名称、厂商或类型',

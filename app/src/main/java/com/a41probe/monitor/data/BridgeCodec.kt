@@ -122,6 +122,7 @@ object BridgeCodec {
         gpuTempHist: List<Double>,
         liveSensors: Map<String, List<Double>>,
         shellMax: Map<String, Any?>?,
+        cap24: List<Map<String, Any?>> = emptyList(),
     ): Map<String, Any?> {
         val maxThermal = s.maxThermal
         return linkedMapOf(
@@ -187,6 +188,7 @@ object BridgeCodec {
                 "gpuTemp" to gpuTempHist.map { it },
             ),
             "liveSensors" to liveSensors,
+            "cap24" to cap24,
         )
     }
 

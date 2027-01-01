@@ -56,7 +56,7 @@ class ThemePage extends StatelessWidget {
             await store.setPref('pureBlack', false);
             await store.setPref('glassQuality', 'ultra');
             await store.setPref('floatingBar', true);
-            await store.setPref('tabAnimation', 'fade');
+            await store.setPref('tabAnimation', 'slide');
             await store.setPref('reduceMotion', false);
             await store.setPref('customTextScale', false);
             await store.setPref('textScale', 1.0);
@@ -167,11 +167,10 @@ class ThemePage extends StatelessWidget {
           info: const Info(label: '液态玻璃着色器', glyph: AppGlyphs.liquidGlass),
           value: store.glassQuality,
           choices: [
-            for (final mode in const ['off', 'standard', 'ultra'])
+            for (final mode in const ['standard', 'ultra'])
               PreviewChoice(
                 value: mode,
                 label: switch (mode) {
-                  'off' => '关闭玻璃',
                   'standard' => '标准 Standard',
                   _ => '极致 Ultra',
                 },
@@ -179,7 +178,7 @@ class ThemePage extends StatelessWidget {
                   screen: MiniScreen(
                     colorScheme: scheme,
                     floatingBar: true,
-                    liquidGlass: mode != 'off',
+                    liquidGlass: true,
                     selected: 1,
                   ),
                 ),

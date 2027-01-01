@@ -135,3 +135,11 @@ Future<void> copyMioText(String text, [String tip = '已复制到剪贴板']) as
   await Clipboard.setData(ClipboardData(text: text));
   showMioBanner(tip, level: BannerLevel.success);
 }
+
+/// Push a secondary full-screen page onto the root PrismApp Navigator so it
+/// covers the shell's bottom dock and global top bar (branch "整页二级页" style).
+Future<T?> mioPushFullPage<T>(Widget page) {
+  final ctx = mioRootNavigatorKey.currentContext;
+  if (ctx == null) return Future<T?>.value(null);
+  return BaseNavigator.push<T>(ctx, page);
+}
