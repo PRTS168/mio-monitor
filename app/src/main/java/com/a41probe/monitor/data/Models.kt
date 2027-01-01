@@ -105,7 +105,9 @@ data class BatteryData(
     /** UI 实际采用的输入侧功率：物理范围 0..150W 且电池确实在进电（电流≥0.1A）。
      *  满电/停充后输入侧节点可能残留最后协商 V/I（如 9V·1.8A），不屏蔽会显示假充电功率 */
     val effectiveInputPowerW: Double?
-        get() = inputPowerW?.takeIf { it in 0.0..150.0 && (currentDisplay ?: 0.0) >= 0.1 }
+        get() = inputPowerW?.takeIf {
+            isCharging && it in 0.0..150.0 && (currentDisplay ?: 0.0) >= 0.1
+        }
     /** UI 统一展示功率（hero / 曲线 / 副文案 / CSV 一处定义三处复用）：满电显 0；
      *  否则输入侧优先、回退电池侧 V×I，统一钳 0..150W（P1-UI-2/3） */
     val uiPowerW: Double?
@@ -181,7 +183,7 @@ data class ThermalZone(
     val tempSafe: Double? get() = tempC?.takeIf { it in -40.0..150.0 }
 }
 
-/** 热缓解设备（cooling_device）：cur/max 等级，cur>0 = 系统正在限制该部件 */
+/** 内核冷却设备的状态索引；非零不代表实际降频，也不表示性能损失比例。 */
 data class CoolingDev(
     val id: Int,
     val name: String,
@@ -191,10 +193,10 @@ data class CoolingDev(
     val active: Boolean get() = (cur ?: 0) > 0
     // v0.28.2: cur 为负（异常/未使能占位）判 0，不计算负占比
     val ratio: Float get() = if (max != null && max > 0 && cur != null && cur >= 0)
-        cur.toFloat() / max.toFloat() else 0f
+        (cur.toFloat() / max.toFloat()).coerceIn(0f, 1f) else 0f
 }
 
-/** Thermal HAL 官方温度（dumpsys thermalservice）：带类型分类，比 84 zone 权威 */
+/** Thermal HAL 上报的分类读数；类型、名称由厂商提供，不假定为物理结温。 */
 data class HalTemp(
     val name: String,
     val type: Int,
@@ -203,11 +205,15 @@ data class HalTemp(
     // mType: 0 CPU / 1 GPU / 2 BATTERY / 3 SKIN / 6 BCL_VOLTAGE / 7 BCL_CURRENT / 8 BCL_PERCENT / 9 NPU
     val typeLabel: String get() = when (type) {
         0 -> "CPU"; 1 -> "GPU"; 2 -> "电池"; 3 -> "外壳"
-        6 -> "电压"; 7 -> "电流"; 8 -> "电量"; 9 -> "NPU"; else -> "其他"
+        4 -> "USB 接口"; 5 -> "功率放大器"
+        6 -> "电压"; 7 -> "电流"; 8 -> "电量"; 9 -> "NPU"; 10 -> "TPU"
+        11 -> "屏幕"; 12 -> "调制解调器"; 13 -> "SoC"; 14 -> "Wi-Fi"
+        15 -> "相机"; 16 -> "闪光灯"; 17 -> "扬声器"; 18 -> "环境"; 19 -> "触点"
+        else -> "其他"
     }
 }
 
-/** 官方热阈值红线（hotThrottlingThresholds[3]=降频, [6]=关机） */
+/** HAL 的 SEVERE / SHUTDOWN 阈值；需用同名同类型传感器匹配，不代表降频起点。 */
 data class ThermalThreshold(
     val name: String,
     val type: String,
@@ -241,6 +247,8 @@ data class Snapshot(
     val halTemps: List<HalTemp> = emptyList(),
     /** v20.24: Thermal HAL 官方热状态 0–6 */
     val thermalStatus: Int? = null,
+    /** powerManager(API 29+) 或 thermalservice；null 表示没有当前可信读数。 */
+    val thermalStatusSource: String? = null,
     /** v20.24: 官方热阈值红线 */
     val thresholds: List<ThermalThreshold> = emptyList(),
     val shizukuActive: Boolean = false,
@@ -251,28 +259,13 @@ data class Snapshot(
     /** v20.17(P1-5): 距上次成功采样超 3s → 数据停更，UI 大数字统一变灰 */
     val isStale: Boolean = false,
 ) {
-    // 最高结温：多厂商结温类传感器关键词（高通 cpuss/cpu/gpuss；MTK mtktscpu/mt-cpu/mttcpu；
-    // Exynos big-/little-thermal/g3d；麒麟/Tensor cpuN/gpu-thermal/soc/ap），tof/xo/usb 等外围黑名单排除。
-    // 只取正温度>0 的读数（0/负=未使能），tof-therm 恒定假温不顶替"结温"。
+    // 仅为名称可识别的 CPU/GPU 相关温区最高值；名称不证明物理结温。
     val maxThermal: ThermalZone? get() = thermalAll
-        .filter { z -> z.tempC != null && z.tempC > 0 && isCpuThermalName(z.name) }
+        .filter { z -> z.tempSafe != null && ThermalSemantics.isChipZone(z.name) }
         .maxByOrNull { it.tempC!! }
     val thermalAvg: Double?
-        // 只统计有效正读数：0/负值为未使能或休眠传感器，计入会拉低均值
-        get() = thermalAll.mapNotNull { it.tempC }.filter { it > 0 }.let {
+        // 兼容导出字段：独立温区的算术均值，不作为设备整体温度。
+        get() = thermalAll.mapNotNull { it.tempSafe }.let {
             if (it.isEmpty()) null else it.sum() / it.size
         }
-}
-
-/**
- * 判断 thermal_zone type 是否属于芯片结温类（CPU/GPU SoC 核心），多厂商关键词白名单 + 外围黑名单。
- * 高通：cpuss/cpu/gpuss；MTK：mtktscpu/mt-cpu/mttcpu；Exynos：big-/little-thermal/g3d；
- * 麒麟/Tensor：cpuN/gpu-thermal/soc/ap。黑名单：tof-therm/xo-therm/usb-therm。
- */
-private fun isCpuThermalName(name: String): Boolean {
-    if (name == "tof-therm" || name.startsWith("xo-therm") || name.startsWith("usb-therm")) return false
-    return name.startsWith("cpuss") || name.startsWith("cpu") || name.startsWith("gpuss") ||
-        name.startsWith("mtktscpu") || name.startsWith("mt-cpu") || name.startsWith("mttcpu") ||
-        name.startsWith("big-thermal") || name.startsWith("little-thermal") || name.startsWith("g3d") ||
-        name.startsWith("soc") || name.startsWith("ap") || name.contains("gpu-thermal")
 }

@@ -7,8 +7,9 @@ import com.a41probe.monitor.data.remote.RemoteMessage
 import com.a41probe.monitor.data.remote.RemoteSnapshot
 import com.a41probe.monitor.data.remote.Wire
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -21,7 +22,6 @@ import kotlinx.coroutines.launch
 import java.io.DataInputStream
 import java.net.InetSocketAddress
 import java.net.Socket
-import java.util.concurrent.ConcurrentHashMap
 
 enum class DeviceSource { DISCOVERED, MANUAL }
 
@@ -46,9 +46,7 @@ object MonitorRepository {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var discovery: MonitorNsdDiscovery? = null
     private var appCtx: Context? = null
-    private val connJobs = ConcurrentHashMap<String, Job>()
-    // P1-4: 持有每设备活动 socket，重入/移除/停止时先关 socket 唤醒阻塞读，避免僵尸协程
-    private val connSockets = ConcurrentHashMap<String, Socket>()
+    private val sessions = OwnedSessions<MonitorSession>()
 
     private val _devices = MutableStateFlow<List<DeviceEntry>>(emptyList())
     val devices: StateFlow<List<DeviceEntry>> = _devices.asStateFlow()
@@ -67,13 +65,13 @@ object MonitorRepository {
         if (appCtx == null) appCtx = ctx.applicationContext
         loadPrefs()
         if (discovery == null) {
-            discovery = MonitorNsdDiscovery(ctx).apply {
+            discovery = MonitorNsdDiscovery(ctx.applicationContext).apply {
                 onResolved = { t -> handleResolved(t) }
                 onLost = { name -> handleLost(name) }
+                onScanningChanged = { _scanning.value = it }
             }
         }
         discovery?.start()
-        _scanning.value = true
     }
 
     /** P2-16: 仅停 mDNS 扫描（省电），保活已建立的 TCP 连接；再次进入页面时 start 恢复扫描。 */
@@ -85,10 +83,8 @@ object MonitorRepository {
     fun stop() {
         discovery?.stop()
         _scanning.value = false
-        connSockets.values.forEach { runCatching { it.close() } }
-        connSockets.clear()
-        connJobs.values.forEach { it.cancel() }
-        connJobs.clear()
+        sessions.drain().forEach { it.cancel() }
+        _devices.update { list -> list.map { it.copy(state = ConnState.OFFLINE, log = "监控已停止") } }
     }
 
     private fun loadPrefs() {
@@ -127,22 +123,22 @@ object MonitorRepository {
                 list.map { if (it.key == key) it.copy(serviceName = t.serviceName) else it }
             }
             // P1-5: 设备离开后回归（处于待连/离线态）且无活连接时，自愈重连
-            if (existing.state in RECOVER_STATES && autoConnect && connJobs[key] == null) {
+            if (existing.state in RECOVER_STATES && autoConnect && !sessions.contains(key)) {
                 connect(key)
             }
         }
     }
 
     private fun handleLost(serviceName: String) {
-        val e = _devices.value.firstOrNull { it.serviceName == serviceName } ?: return
-        if (e.source == DeviceSource.DISCOVERED) {
-            connJobs.remove(e.key)?.cancel()
-            runCatching { connSockets.remove(e.key)?.close() }
-            upsert(e.copy(state = ConnState.OFFLINE, log = "设备已离开局域网"))
+        val lost = _devices.value.filter { it.serviceName == serviceName && it.source == DeviceSource.DISCOVERED }
+        lost.forEach { e ->
+            sessions.remove(e.key)?.cancel()
         }
+        _devices.update { markDiscoveredLost(it, serviceName) }
     }
 
     fun manualAdd(host: String, port: Int): String {
+        if (host.isBlank() || port !in 1..65535) return "地址或端口无效"
         val key = "$host:$port"
         if (_devices.value.any { it.key == key }) {
             connect(key)
@@ -159,41 +155,42 @@ object MonitorRepository {
     }
 
     fun remove(key: String) {
-        connJobs.remove(key)?.cancel()
-        runCatching { connSockets.remove(key)?.close() }
+        sessions.remove(key)?.cancel()
         _devices.update { list -> list.filterNot { it.key == key } }
     }
 
     fun connect(key: String) {
-        connJobs.remove(key)?.cancel()
-        // P1-4: 先关闭旧 socket，使阻塞在 readFrame 的旧协程立即抛错退出
-        runCatching { connSockets.remove(key)?.close() }
-        connJobs[key] = scope.launch {
+        if (_devices.value.none { it.key == key }) return
+        val owner = MonitorSession(key)
+        owner.job = scope.launch(start = CoroutineStart.LAZY) {
             var backoff = 1000L
             var terminated = false
             try {
-                while (isActive) {
+                while (isActive && sessions.current(key, owner)) {
                     val e = _devices.value.firstOrNull { it.key == key } ?: return@launch
-                    setState(key, ConnState.CONNECTING, "连接中…")
+                    setState(owner, ConnState.CONNECTING, "连接中…")
                     val t0 = System.currentTimeMillis()
                     val socket = Socket()
+                    if (!owner.attach(socket)) return@launch
                     val connected = runCatching {
                         socket.connect(InetSocketAddress(e.host, e.port), 3000)
                     }.isSuccess
                     if (!connected) {
-                        runCatching { socket.close() }
+                        owner.detach(socket)
+                        ensureActive()
                         if (!autoReconnect) {
-                            setState(key, ConnState.OFFLINE, "端口无响应")
+                            setState(owner, ConnState.OFFLINE, "端口无响应")
                             return@launch
                         }
-                        setState(key, ConnState.RETRYING, "无响应 · ${backoff / 1000}s 后重试")
+                        setState(owner, ConnState.RETRYING, "无响应 · ${backoff / 1000}s 后重试")
                         delay(backoff)
                         backoff = (backoff * 2).coerceAtMost(60_000)
                         continue
                     }
                     val rtt = (System.currentTimeMillis() - t0).toInt()
-                    connSockets[key] = socket
                     try {
+                        ensureActive()
+                        if (!sessions.current(key, owner)) return@launch
                         socket.tcpNoDelay = true
                         // P1-6: 读超时。快照周期 1s，15s 收不到任何帧视为断链（对端硬断电无 FIN）
                         socket.soTimeout = 15_000
@@ -202,11 +199,11 @@ object MonitorRepository {
                             val frame = Wire.readFrame(input) ?: break
                             when (val m = RemoteMessage.parse(frame)) {
                                 is RemoteMessage.Hello -> {
-                                    upsertInfo(key, m.info, rtt)
+                                    upsertInfo(owner, m.info, rtt)
                                     backoff = 1000L   // P2-17: 收到 Hello 才确认链路可用、重置退避
                                 }
                                 is RemoteMessage.Snapshot ->
-                                    upsertSnap(key, m.snap, rtt)
+                                    upsertSnap(owner, m.snap, rtt)
                                 is RemoteMessage.Bye -> {
                                     terminated = true
                                     break
@@ -215,62 +212,76 @@ object MonitorRepository {
                             }
                             ensureActive()
                         }
-                    } catch (t: Throwable) {
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (t: Exception) {
                         // soTimeout / 读异常 → terminated 保持 false，落入下方重连
                     } finally {
-                        connSockets.remove(key)
-                        runCatching { socket.close() }   // P1-4: 正常/异常/取消都关闭
+                        owner.detach(socket)
                     }
+                    ensureActive()
                     if (terminated || !autoReconnect) {
                         setState(
-                            key, ConnState.OFFLINE,
+                            owner, ConnState.OFFLINE,
                             if (terminated) "对方已终止被监控模式" else "连接断开",
                         )
                         return@launch
                     }
-                    setState(key, ConnState.RETRYING, "连接断开 · 重连中")
+                    setState(owner, ConnState.RETRYING, "连接断开 · 重连中")
                     delay(backoff)
                     backoff = (backoff * 2).coerceAtMost(60_000)
                 }
             } finally {
-                connJobs.remove(key)
+                sessions.remove(key, owner)
+                owner.cancel()
             }
         }
+        sessions.replace(key, owner)?.cancel()
+        owner.job?.start()
     }
 
     private fun upsert(e: DeviceEntry) =
         _devices.update { list -> if (list.any { it.key == e.key }) list else list + e }
 
-    private fun setState(key: String, st: ConnState, log: String) {
-        _devices.update { list ->
-            list.map { if (it.key == key) it.copy(state = st, log = log) else it }
-        }
-    }
-
-    private fun upsertInfo(key: String, info: RemoteDeviceInfo, rtt: Int) {
-        _devices.update { list ->
-            list.map {
-                if (it.key == key)
-                    it.copy(info = info, state = ConnState.ONLINE, latencyMs = rtt)
-                else it
+    private fun setState(owner: MonitorSession, st: ConnState, log: String) {
+        sessions.withCurrent(owner.key, owner) {
+            _devices.update { list ->
+                list.map { if (it.key == owner.key) it.copy(state = st, log = log) else it }
             }
         }
     }
 
-    private fun upsertSnap(key: String, snap: RemoteSnapshot, rtt: Int) {
-        _devices.update { list ->
+    private fun upsertInfo(owner: MonitorSession, info: RemoteDeviceInfo, rtt: Int) {
+        sessions.withCurrent(owner.key, owner) { _devices.update { list ->
             list.map {
-                if (it.key == key)
+                if (it.key == owner.key)
+                    it.copy(info = info, state = ConnState.ONLINE, latencyMs = rtt)
+                else it
+            }
+        } }
+    }
+
+    private fun upsertSnap(owner: MonitorSession, snap: RemoteSnapshot, rtt: Int) {
+        sessions.withCurrent(owner.key, owner) { _devices.update { list ->
+            list.map {
+                if (it.key == owner.key)
                     it.copy(
                         snap = snap, state = ConnState.ONLINE,
                         latencyMs = rtt, log = "",
                     )
                 else it
             }
-        }
+        } }
     }
 
     private const val PREFS = "a41_monitor"
     private const val KEY_AUTO_CONNECT = "auto_connect"
     private const val KEY_AUTO_RECONNECT = "auto_reconnect"
 }
+
+internal fun markDiscoveredLost(devices: List<DeviceEntry>, serviceName: String): List<DeviceEntry> =
+    devices.map {
+        if (it.serviceName == serviceName && it.source == DeviceSource.DISCOVERED)
+            it.copy(state = ConnState.OFFLINE, log = "设备已离开局域网")
+        else it
+    }

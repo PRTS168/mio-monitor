@@ -4,6 +4,7 @@ import 'package:prism_ui/prism_ui.dart';
 import 'package:prism_ui/icons/glyph.dart';
 
 import '../state/mio_store.dart';
+import '../ui/mio_store_builder.dart';
 import '../ui/icons/app_glyphs.dart';
 import '../ui/icons/mio_glyphs.dart';
 import '../ui/mio_haptics.dart';
@@ -11,14 +12,24 @@ import '../ui/mio_overlays.dart';
 import '../ui/mio_widgets.dart';
 
 /// Opens the onboarding / privilege & keep-alive guide as a native snap sheet.
-Future<void> showMioOnboardingSheet(BuildContext context, MioStore store) {
-  MioHaptics.selection();
-  return showSnapSheet<void>(
+Future<void> showMioOnboardingSheet(
+  BuildContext context,
+  MioStore store, {
+  bool feedback = true,
+}) async {
+  if (feedback) MioHaptics.selection();
+  final closed = showSnapSheet<void>(
     context,
     builder: (sheetContext, scrollController) {
       return MioOnboardingSheet(store: store);
     },
   );
+  // Opening the guide consumes its automatic first-run presentation, even if
+  // it is later dismissed with Back or a swipe instead of the final button.
+  if (!store.onboardDone) {
+    await store.setPref('onboardDone', true);
+  }
+  await closed;
 }
 
 class MioOnboardingSheet extends StatelessWidget {
@@ -27,7 +38,10 @@ class MioOnboardingSheet extends StatelessWidget {
   final MioStore store;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      MioStoreBuilder(store: store, builder: _buildBody);
+
+  Widget _buildBody(BuildContext context) {
     final scheme = context.colorScheme;
     final rootOk = store.rootAvailable;
     final shizukuOk = store.shizukuAuthorized;
@@ -51,14 +65,14 @@ class MioOnboardingSheet extends StatelessWidget {
                   width: 36,
                   height: 36,
                   decoration: ShapeDecoration(
-                    color: done ? scheme.primary.opacity15 : scheme.secondaryContainer,
+                    color: scheme.onSurface.opacity10,
                     shape: AppShape.all(AppCorner.md),
                   ),
                   alignment: Alignment.center,
                   child: GlyphIcon(
                     done ? AppGlyphs.check : icon,
                     size: 20,
-                    color: done ? scheme.primary : scheme.onSecondaryContainer,
+                    color: scheme.onSurfaceVariant,
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -68,14 +82,9 @@ class MioOnboardingSheet extends StatelessWidget {
                     children: [
                       Text(
                         title,
-                        style: AppTextStyle.body.of(context, emphasized: true)
+                        style: AppTextStyle.body
+                            .of(context, emphasized: true)
                             .copyWith(color: scheme.onSurface),
-                      ),
-                      const SizedBox(height: 2),
-                      statusPill(
-                        context,
-                        done ? '已就绪' : '待开启',
-                        done ? scheme.primary : scheme.tertiary,
                       ),
                     ],
                   ),
@@ -85,19 +94,15 @@ class MioOnboardingSheet extends StatelessWidget {
             const SizedBox(height: 10),
             Text(
               desc,
-              style: AppTextStyle.footnote.of(context).copyWith(
-                    color: scheme.onSurfaceVariant,
-                    height: 1.45,
-                  ),
+              style: AppTextStyle.footnote
+                  .of(context)
+                  .copyWith(color: scheme.onSurfaceVariant, height: 1.45),
             ),
             const SizedBox(height: 12),
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
-                OutlinedButton(
-                  onPressed: action,
-                  child: Text(actionLabel),
-                ),
+                OutlinedButton(onPressed: action, child: Text(actionLabel)),
               ],
             ),
           ],
@@ -106,7 +111,7 @@ class MioOnboardingSheet extends StatelessWidget {
     }
 
     return MioPageScaffold(
-      title: 'Mio 监控上手指引',
+      title: '使用引导',
       store: store,
       showLeading: true,
       onRefresh: null,
@@ -119,15 +124,17 @@ class MioOnboardingSheet extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      '让每一项硬件数据都读得出来',
+                      '权限与后台运行',
                       style: AppTextStyle.title3
                           .of(context, emphasized: true)
                           .copyWith(color: scheme.onSurface),
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      '原版 prism_ui 界面与全部原生动效已就绪。完成下面三步，解锁 Root / Shizuku 深度传感与后台常驻监控。',
-                      style: AppTextStyle.footnote.of(context).copyWith(
+                      '无需授权可查看电池与内存。更多硬件数据需要 Root 或 Shizuku；后台运行和局域网监控可按需开启。',
+                      style: AppTextStyle.footnote
+                          .of(context)
+                          .copyWith(
                             color: scheme.onSurfaceVariant,
                             height: 1.45,
                           ),
@@ -135,7 +142,11 @@ class MioOnboardingSheet extends StatelessWidget {
                   ],
                 ),
               ),
-              mioArt('mio_expr_hi_head.png', size: 76, enabled: store.showArtwork),
+              mioArt(
+                'mio_expr_hi_head.png',
+                size: 76,
+                enabled: store.showArtwork,
+              ),
             ],
           ),
         ),
@@ -145,11 +156,11 @@ class MioOnboardingSheet extends StatelessWidget {
           desc: rootOk
               ? '已获取 ROOT 权限，可读全量热区、GPU 节点与底层功耗。'
               : shizukuOk
-                  ? 'Shizuku 已授权，可读取增强传感器与系统热区数据。'
-                  : 'ROOT 设备自动提权；非 ROOT 设备可启动 Shizuku 后一键请求授权。',
+              ? 'Shizuku 已授权，可读取增强传感器与系统热区数据。'
+              : 'ROOT 设备自动提权；非 ROOT 设备可启动 Shizuku 后一键请求授权。',
           done: rootOk || shizukuOk,
           icon: AppGlyphs.key,
-          actionLabel: '一键授权',
+          actionLabel: rootOk || shizukuOk ? '已授权' : '授予权限',
           action: () async {
             if (rootOk || shizukuOk) return;
             final msg = await store.oneClickAuth();
@@ -167,23 +178,21 @@ class MioOnboardingSheet extends StatelessWidget {
             await store.requestBatteryWhitelist();
             showMioBanner(
               store.batteryWhitelisted ? '已加入电池优化白名单' : '请在系统弹窗中选择“允许”',
-              level: store.batteryWhitelisted ? BannerLevel.success : BannerLevel.info,
+              level: store.batteryWhitelisted
+                  ? BannerLevel.success
+                  : BannerLevel.info,
             );
           },
         ),
         const SizedBox(height: 12),
         stepCard(
-          title: '开启局域网监控 / 被监控服务',
-          desc: '同一 Wi-Fi 下自动发现运行 Mio 的设备并实时汇聚；也可开启本机 Agent 让其它设备监控本机。',
-          done: true,
+          title: '局域网监控',
+          desc: '在设置中可监控同一局域网的其他设备，也可开启被监控服务供其他设备读取。请仅在可信局域网使用。',
+          done: false,
           icon: AppGlyphs.radar,
           actionLabel: '开始使用',
-          action: () async {
-            await store.setPref('onboardDone', true);
-            if (context.mounted) {
-              Navigator.of(context).maybePop();
-            }
-            showMioBanner('欢迎使用 Mio Monitor！', level: BannerLevel.success);
+          action: () {
+            Navigator.of(context).maybePop();
           },
         ),
       ],

@@ -23,22 +23,23 @@ import com.a41probe.monitor.data.remote.PrivLevel
 import com.a41probe.monitor.data.remote.SnapshotEncoder
 import com.a41probe.monitor.data.remote.Wire
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withContext
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
-import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 被监控端前台服务：常驻通知 + START_STICKY（被杀自动重启），后台每秒采集，
@@ -53,17 +54,20 @@ class AgentService : Service() {
     @Volatile private var active = false
     private var startedAt = 0L
     @Volatile private var shuttingDown = false
-    private var nsdRegistered = false
+    private var collectionJob: Job? = null
     // P2-4: 首次采集完成后才允许发 hello，保证 hello 的 priv 不误报 FREE
     private val firstCollected = CompletableDeferred<Unit>()
 
     private class Conn(
+        val id: Long,
         val host: String,
         val socket: Socket,
-        val outgoing: Channel<String>,
+        val outgoing: TelemetryOutbox = TelemetryOutbox(),
         var job: Job? = null,
+        var reader: Job? = null,
+        val finished: CompletableDeferred<Unit> = CompletableDeferred(),
     )
-    private val conns = CopyOnWriteArrayList<Conn>()
+    private val conns = ClientRegistry<Conn>()
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -78,16 +82,28 @@ class AgentService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            shutdown()
+            stopByUser()
             return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_UPDATE_LOCKS) {
+            if (active && !shuttingDown) applyLocks() else stopSelf()
+            return if (active) START_STICKY else START_NOT_STICKY
         }
         if (!active && !shuttingDown) start()
         return START_STICKY   // 被杀后系统自动重建服务
     }
 
-    // P1-1: 任何非 ACTION_STOP 的销毁路径（系统回收/外部 stopService/划掉任务）都要释放资源
+    // Instance cleanup must not change the user's persisted desire to run the agent.
     override fun onDestroy() {
-        shutdown()
+        shuttingDown = true
+        active = false
+        runCatching { server?.close() }
+        nsd?.unregister()
+        conns.drain().forEach { closeClient(it) }
+        releaseLocks()
+        scope.cancel()
+        AgentState.setRunning(false)
+        AgentState.clearClients()
         super.onDestroy()
     }
 
@@ -117,6 +133,9 @@ class AgentService : Service() {
 
     private fun start() {
         if (active || shuttingDown) return
+        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_AGENT_ON, true).apply()
+        scheduleKeepAlive()
         collector = SnapshotCollector(this)
         nsd = AgentNsd(this)
 
@@ -126,6 +145,7 @@ class AgentService : Service() {
         try {
             srv.bind(InetSocketAddress(0))
         } catch (t: Throwable) {
+            runCatching { srv.close() }
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return
@@ -134,6 +154,7 @@ class AgentService : Service() {
         val port = srv.localPort
         active = true
         startedAt = System.currentTimeMillis()
+        AgentState.setRunning(true, port)
 
         // accept 循环
         scope.launch {
@@ -148,26 +169,31 @@ class AgentService : Service() {
         }
 
         // 采集 + 广播循环
-        scope.launch {
+        collectionJob = scope.launch {
             val baseInfo = SnapshotEncoder.buildDeviceInfo(this@AgentService)
             AgentState.setInfo(baseInfo)
+            var registrationStarted = false
             while (active && isActive) {
                 val t0 = System.currentTimeMillis()
                 val snap = try {
                     collector!!.collect(halSync = true)
-                } catch (t: Throwable) {
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (t: Exception) {
                     delay(500); continue
                 }
+                if (!active || !isActive) break
                 val priv = SnapshotEncoder.privOf(snap)
                 AgentState.setPriv(priv)
                 if (!firstCollected.isCompleted) firstCollected.complete(Unit)
-                if (!nsdRegistered) {
-                    nsdRegistered = true
-                    nsd?.register(baseInfo.copy(priv = priv), port)
-                    AgentState.setRunning(true, port)
+                if (!registrationStarted) {
+                    registrationStarted = true
+                    withContext(Dispatchers.Main.immediate) {
+                        if (active && !shuttingDown) nsd?.register(baseInfo.copy(priv = priv), port)
+                    }
                 }
                 val json = SnapshotEncoder.encodeSnapshot(snap)
-                conns.forEach { c -> c.outgoing.trySend(json) }
+                conns.snapshot().forEach { c -> c.outgoing.offerSnapshot(json) }
                 updateNotification(conns.size, priv)
                 val elapsed = System.currentTimeMillis() - t0
                 delay((INTERVAL_MS - elapsed).coerceAtLeast(200))
@@ -175,17 +201,15 @@ class AgentService : Service() {
         }
 
         applyLocks()
-        // v0.27.2: 记住开启状态（开机自启）+ JobScheduler 周期兜底
-        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putBoolean(KEY_AGENT_ON, true).apply()
-        scheduleKeepAlive()
     }
 
     private fun handleClient(socket: Socket) {
         val host = socket.inetAddress?.hostAddress ?: "?"
-        val outgoing = Channel<String>(capacity = Channel.BUFFERED)
-        val conn = Conn(host, socket, outgoing)
-        conns.add(conn)
+        val conn = Conn(CONNECTION_IDS.incrementAndGet(), host, socket)
+        if (!active || !conns.add(conn.id, conn)) {
+            runCatching { socket.close() }
+            return
+        }
         conn.job = scope.launch {
             try {
                 socket.tcpNoDelay = true
@@ -195,57 +219,61 @@ class AgentService : Service() {
                 withTimeoutOrNull(3000) { firstCollected.join() }
                 val info = AgentState.info.value.copy(priv = AgentState.priv.value)
                 Wire.writeFrame(out, SnapshotEncoder.encodeHello(info))
-                AgentState.addClient(MonitorClient(host, System.currentTimeMillis()))
+                AgentState.addClient(MonitorClient(host, System.currentTimeMillis(), conn.id))
                 updateNotification(conns.size, AgentState.priv.value)
                 // 读协程：监控端目前只收不发，读到 EOF/异常即对方断开
-                val reader = launch {
-                    while (true) {
+                conn.reader = scope.launch {
+                    while (isActive) {
                         val f = try { Wire.readFrame(input) } catch (t: Throwable) { null }
                         if (f == null) {
                             // P2-6: 立即收尾——关闭 Channel 让写循环退出、关 socket 唤醒阻塞
-                            outgoing.close()
+                            conn.outgoing.close()
                             runCatching { socket.close() }
                             break
                         }
                     }
                 }
-                for (frame in outgoing) Wire.writeFrame(out, frame)
-                reader.cancel()
+                while (isActive) {
+                    val frame = conn.outgoing.next() ?: break
+                    Wire.writeFrame(out, frame.json)
+                    if (frame.terminal) break
+                }
             } catch (t: Throwable) {
                 // 写失败/连接断开
             } finally {
-                conns.remove(conn)
-                AgentState.removeClient(host)
+                conns.remove(conn.id)
+                AgentState.removeClient(conn.id)
+                conn.outgoing.close()
                 runCatching { socket.close() }
+                conn.reader?.cancel()
+                conn.finished.complete(Unit)
                 updateNotification(conns.size, AgentState.priv.value)
             }
         }
     }
 
-    private fun shutdown() {
+    private fun closeClient(conn: Conn) {
+        conn.outgoing.close()
+        runCatching { conn.socket.close() }
+        conn.reader?.cancel()
+        conn.job?.cancel()
+    }
+
+    private fun stopByUser() {
         if (shuttingDown) return   // 幂等：ACTION_STOP 与 onDestroy 可能先后到达
         shuttingDown = true
         active = false
-        // 通知所有监控端 bye
-        val bye = SnapshotEncoder.encodeBye()
-        conns.forEach { c ->
-            c.outgoing.trySend(bye)
-            c.outgoing.close()
-            c.job?.cancel()
-            runCatching { c.socket.close() }
-        }
-        conns.clear()
-        nsd?.unregister()
-        nsdRegistered = false
+        collectionJob?.cancel()
         runCatching { server?.close() }
         releaseLocks()
         getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putBoolean(KEY_AGENT_ON, false).apply()
         cancelKeepAlive()
-        scope.cancel()   // P1-1: 取消 accept/采集协程，避免泄漏
-        AgentState.setRunning(false)
-        AgentState.clearClients()
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        // Control frames bypass the conflated snapshot slot. Give all clients one
+        // shared 500ms window, then close blocked sockets without blocking Main.
+        val bye = SnapshotEncoder.encodeBye()
+        val closing = conns.seal()
+        closing.forEach { it.outgoing.finish(bye) }
         // P1-2: 取消 onTaskRemoved 排的兜底闹钟，避免显式停止后被残留闹钟复活
         runCatching {
             val pi = PendingIntent.getForegroundService(
@@ -255,11 +283,25 @@ class AgentService : Service() {
             (getSystemService(ALARM_SERVICE) as AlarmManager).cancel(pi)
             pi.cancel()
         }
-        stopSelf()
+        scope.launch {
+            awaitClientShutdown(closing.map { it.finished }) {
+                conns.drain().forEach { closeClient(it) }
+            }
+            withContext(Dispatchers.Main.immediate) {
+                // Announce disappearance after bye, otherwise mDNS loss can make
+                // monitors close their TCP session before reading the terminal frame.
+                nsd?.unregister()
+                AgentState.setRunning(false)
+                AgentState.clearClients()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+        }
     }
 
     // ---- 锁屏保持（WakeLock / WifiLock） ----
     private fun applyLocks() {
+        releaseLocks()
         val keep = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getBoolean(KEY_KEEP_AWAKE, false)
         if (keep) {
@@ -355,6 +397,7 @@ class AgentService : Service() {
 
     companion object {
         const val ACTION_STOP = "com.a41probe.agent.STOP"
+        private const val ACTION_UPDATE_LOCKS = "com.a41probe.agent.UPDATE_LOCKS"
         private const val CHANNEL_ID = "a41_agent"
         private const val NOTIF_ID = 4101
         private const val INTERVAL_MS = 1000L
@@ -363,6 +406,7 @@ class AgentService : Service() {
         const val KEY_KEEP_AWAKE = "keep_awake"
         const val KEY_AGENT_ON = "agent_on"
         private const val KEEP_JOB_ID = 4102
+        private val CONNECTION_IDS = AtomicLong()
 
         fun start(ctx: Context) {
             val i = Intent(ctx, AgentService::class.java)
@@ -372,6 +416,10 @@ class AgentService : Service() {
         fun stop(ctx: Context) {
             val i = Intent(ctx, AgentService::class.java).apply { action = ACTION_STOP }
             ctx.startService(i)
+        }
+
+        fun updateLocks(ctx: Context) {
+            ctx.startService(Intent(ctx, AgentService::class.java).setAction(ACTION_UPDATE_LOCKS))
         }
     }
 }

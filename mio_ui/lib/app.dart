@@ -29,12 +29,13 @@ class MioApp extends StatefulWidget {
 class _MioAppState extends State<MioApp> with WidgetsBindingObserver {
   final MioShellController _shellController = MioShellController();
   bool _onboardShown = false;
+  bool _retrying = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    widget.store.addListener(_onStoreChanged);
+    widget.store.appChanges.addListener(_onStoreChanged);
     _maybeShowOnboarding();
   }
 
@@ -44,14 +45,43 @@ class _MioAppState extends State<MioApp> with WidgetsBindingObserver {
   }
 
   void _maybeShowOnboarding() {
-    if (_onboardShown || !widget.store.ready || widget.store.onboardDone) return;
+    if (_onboardShown ||
+        !widget.store.ready ||
+        widget.store.frame.isEmpty ||
+        widget.store.bridgeError != null ||
+        widget.store.onboardDone) {
+      return;
+    }
     _onboardShown = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       final ctx = mioRootNavigatorKey.currentContext;
-      if (ctx != null && mounted && !widget.store.onboardDone) {
-        unawaited(showMioOnboardingSheet(ctx, widget.store));
+      if (ctx != null &&
+          widget.store.ready &&
+          widget.store.frame.isNotEmpty &&
+          widget.store.bridgeError == null &&
+          !widget.store.onboardDone) {
+        unawaited(showMioOnboardingSheet(ctx, widget.store, feedback: false));
+      } else {
+        _onboardShown = false;
       }
     });
+  }
+
+  Future<void> _retryConnection() async {
+    if (_retrying) return;
+    setState(() => _retrying = true);
+    try {
+      // Platform feedback must not delay or block the connection attempt.
+      unawaited(MioHaptics.confirm());
+      await widget.store.retryConnection();
+    } catch (_) {
+      if (mounted) {
+        showMioBanner('连接失败，请重试', level: BannerLevel.error);
+      }
+    } finally {
+      if (mounted) setState(() => _retrying = false);
+    }
   }
 
   @override
@@ -65,7 +95,7 @@ class _MioAppState extends State<MioApp> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    widget.store.removeListener(_onStoreChanged);
+    widget.store.appChanges.removeListener(_onStoreChanged);
     _shellController.dispose();
     super.dispose();
   }
@@ -132,11 +162,60 @@ class _MioAppState extends State<MioApp> with WidgetsBindingObserver {
           child: ViewScope(
             size: size,
             isMobile: size.width < 600,
-            child: child ?? const SizedBox.shrink(),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                child ?? const SizedBox.shrink(),
+                if (store.bridgeError != null && store.frame.isNotEmpty)
+                  Positioned(
+                    left: 12,
+                    right: 12,
+                    top: media.padding.top + 6,
+                    child: Semantics(
+                      liveRegion: true,
+                      child: Surface(
+                        color: Theme.of(context).colorScheme.errorContainer,
+                        child: Padding(
+                          padding: const EdgeInsets.all(10),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  store.bridgeError!,
+                                  style: TextStyle(
+                                    color: Theme.of(
+                                      context,
+                                    ).colorScheme.onErrorContainer,
+                                  ),
+                                ),
+                              ),
+                              if (_retrying)
+                                const Padding(
+                                  padding: EdgeInsets.all(12),
+                                  child: Text('正在连接…'),
+                                )
+                              else
+                                TextButton(
+                                  onPressed: _retryConnection,
+                                  child: const Text('重试连接'),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           ),
         );
       },
-      home: _MioHomeGate(store: store, child: _buildShell()),
+      home: _MioHomeGate(
+        store: store,
+        onRetry: _retryConnection,
+        retrying: _retrying,
+        child: _buildShell(),
+      ),
     );
   }
 
@@ -151,13 +230,53 @@ class _MioAppState extends State<MioApp> with WidgetsBindingObserver {
 }
 
 class _MioHomeGate extends StatelessWidget {
-  const _MioHomeGate({required this.store, required this.child});
+  const _MioHomeGate({
+    required this.store,
+    required this.child,
+    required this.onRetry,
+    required this.retrying,
+  });
 
   final MioStore store;
   final Widget child;
+  final VoidCallback onRetry;
+  final bool retrying;
 
   @override
   Widget build(BuildContext context) {
+    if (store.bridgeError != null && store.frame.isEmpty) {
+      return Surface(
+        color: SurfaceLevel.page.colorOf(context.colorScheme),
+        child: SafeArea(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 320),
+              child: SectionCard(
+                title: '无法读取设备数据',
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(store.bridgeError!),
+                    const SizedBox(height: 12),
+                    // Replace the active press surface with progress content;
+                    // disabling it mid-press rebuilds Prism's state controller.
+                    if (retrying) ...[
+                      const LinearProgressIndicator(),
+                      const SizedBox(height: 8),
+                      const Text('正在连接…'),
+                    ] else
+                      FilledButton(
+                        onPressed: onRetry,
+                        child: const Text('重试连接'),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
     if (store.ready && store.frame.isNotEmpty) return child;
     if (!store.isDemo && store.frame.isEmpty) {
       return Surface(
@@ -167,13 +286,15 @@ class _MioHomeGate extends StatelessWidget {
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 320),
               child: SectionCard(
-                title: 'Mio Monitor 正在初始化',
+                title: 'Mio Monitor',
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Text(
-                      '正在启动硬件采集引擎与原生桥接…',
-                      style: AppTextStyle.footnote.of(context).copyWith(
+                      '正在读取设备数据…',
+                      style: AppTextStyle.footnote
+                          .of(context)
+                          .copyWith(
                             color: context.colorScheme.onSurfaceVariant,
                           ),
                     ),

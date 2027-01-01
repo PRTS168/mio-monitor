@@ -4,9 +4,10 @@ import 'package:flutter/widgets.dart';
 
 import 'app.dart';
 import 'state/mio_store.dart';
+import 'ui/mio_haptic_binding.dart';
 
 void main() {
-  WidgetsFlutterBinding.ensureInitialized();
+  MioHapticWidgetsBinding.ensureInitialized();
   final store = MioStore();
   runApp(MioRoot(store: store));
 }

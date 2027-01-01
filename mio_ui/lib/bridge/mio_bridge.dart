@@ -33,26 +33,46 @@ List<dynamic> asList(dynamic v) {
   return const <dynamic>[];
 }
 
-double? asDouble(dynamic v) => v is num ? v.toDouble() : double.tryParse('$v');
-int? asInt(dynamic v) => v is num ? v.toInt() : int.tryParse('$v');
+double? asDouble(dynamic v) {
+  final value = v is num ? v.toDouble() : double.tryParse('$v');
+  return value != null && value.isFinite ? value : null;
+}
+int? asInt(dynamic v) => v is num
+    ? (v.isFinite ? v.toInt() : null)
+    : int.tryParse('$v');
 bool asBool(dynamic v, [bool fallback = false]) =>
     v is bool ? v : (v == null ? fallback : '$v' == 'true');
 
-class MioNativeBridge {
-  MioNativeBridge._() {
-    _demo = MioDemoEngine();
-  }
+abstract interface class MioBridge {
+  bool get isDemo;
+  Stream<Map<String, dynamic>> get events;
+  Future<void> startListening();
+  Future<dynamic> call(String method, [dynamic args]);
+  Future<void> dispose();
+}
+
+class MioNativeBridge implements MioBridge {
+  MioNativeBridge._() : this.testing(demo: kIsWeb || !Platform.isAndroid);
+
+  /// Injectable channels exercise Android failure paths in host tests.
+  MioNativeBridge.testing({
+    bool demo = false,
+    MethodChannel? methods,
+    EventChannel? eventChannel,
+  }) : isDemo = demo,
+       _mc = methods ?? const MethodChannel('com.a41probe.monitor/native'),
+       _ec = eventChannel ?? const EventChannel('com.a41probe.monitor/events');
 
   static final MioNativeBridge instance = MioNativeBridge._();
 
-  static const MethodChannel _mc =
-      MethodChannel('com.a41probe.monitor/native');
-  static const EventChannel _ec =
-      EventChannel('com.a41probe.monitor/events');
-
-  late final MioDemoEngine _demo;
-  bool isDemo = kIsWeb || !Platform.isAndroid;
+  final MethodChannel _mc;
+  final EventChannel _ec;
+  final MioDemoEngine _demo = MioDemoEngine();
+  @override
+  final bool isDemo;
   bool _probed = false;
+  bool? _failed;
+  int _generation = 0;
 
   StreamSubscription<dynamic>? _nativeSub;
   final StreamController<Map<String, dynamic>> _out =
@@ -60,47 +80,61 @@ class MioNativeBridge {
 
   Stream<Map<String, dynamic>> get events => _out.stream;
 
+  void _connection(bool connected) {
+    if (_failed == !connected) return;
+    _failed = !connected;
+    _out.add({'type': 'bridge', 'data': {
+      'connected': connected,
+      'message': connected ? '' : '原生连接中断，显示最后一次采样，请重试连接',
+    }});
+  }
+
   Future<void> startListening() async {
     if (_probed) return;
     _probed = true;
+    _failed = null;
+    final generation = ++_generation;
     if (!isDemo) {
       try {
+        await _nativeSub?.cancel();
+        if (generation != _generation) return;
         _nativeSub = _ec.receiveBroadcastStream().listen((raw) {
+          if (generation != _generation) return;
           final map = asMap(raw);
           final type = map['type'] as String?;
           final data = map['data'];
           if (type != null && data != null) {
+            if (type == 'frame') _connection(true);
             _out.add({'type': type, 'data': deepConvert(data)});
           }
         }, onError: (_) {
-          _enterDemo();
+          if (generation != _generation) return;
+          _probed = false;
+          _connection(false);
         });
       } catch (_) {
-        _enterDemo();
+        _probed = false;
+        _connection(false);
       }
     } else {
       _demo.start(_out);
     }
   }
 
-  void _enterDemo() {
-    if (isDemo) return;
-    isDemo = true;
-    _nativeSub?.cancel();
-    _nativeSub = null;
-    _demo.start(_out);
-  }
-
   Future<dynamic> call(String method, [dynamic args]) async {
+    final generation = _generation;
     if (!isDemo) {
       try {
-        final res = await _mc
-            .invokeMethod<dynamic>(method, args)
-            .timeout(const Duration(seconds: 25));
+        final pending = _mc.invokeMethod<dynamic>(method, args);
+        final res = await (method == 'exportCsv' ? pending :
+            pending.timeout(const Duration(seconds: 25)));
         return deepConvert(res);
       } on MissingPluginException {
-        _enterDemo();
-        return _demo.handle(method, args);
+        if (generation == _generation) _connection(false);
+        throw StateError('原生功能不可用，请重试连接');
+      } on TimeoutException {
+        if (generation == _generation) _connection(false);
+        rethrow;
       } on PlatformException catch (e) {
         throw Exception(e.message ?? e.code);
       }
@@ -109,17 +143,19 @@ class MioNativeBridge {
   }
 
   Future<void> dispose() async {
-    await _nativeSub?.cancel();
+    ++_generation;
+    _probed = false;
+    final old = _nativeSub;
     _nativeSub = null;
     _demo.stop();
+    await old?.cancel();
     // The bridge is a process-wide singleton: keep `_out` open and allow a
     // fresh store to re-attach instead of permanently closing the stream.
-    _probed = false;
   }
 }
 
-/// High-fidelity live simulator used on desktop preview (or if the native
-/// plugin is unavailable), so every prism_ui animation and data view can be
+/// High-fidelity live simulator used for web and non-Android previews, so
+/// prism_ui animations and data views can be
 /// exercised interactively with realistic telemetry.
 class MioDemoEngine {
   final math.Random _rng = math.Random(2027);
@@ -350,7 +386,7 @@ class MioDemoEngine {
     final baseCpu = _wave(14, 36, 1.2);
     _push(cpuHist, baseCpu);
     _push(gpuBusyHist, _wave(12, 24, 0.9, 2));
-    final p = charging ? math.max(2.0, _wave(6, 16, 1.4, 4)) : -_wave(3, 4.2, 1.1, 5);
+    final p = charging ? math.max(2.0, _wave(6, 16, 1.4, 4)) : _wave(3, 4.2, 1.1, 5);
     _push(powerHist, p, -30);
     _push(curHist, p / 4.05, -10);
     _push(voltHist, 4.02 + (p > 0 ? 0.14 : 0.0) + _wave(0.015, 0, 2), 3.5);

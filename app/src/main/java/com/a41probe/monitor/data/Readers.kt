@@ -12,7 +12,6 @@ import rikka.shizuku.ShizukuRemoteProcess
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 private const val TAG = "MioBridge"
@@ -289,10 +288,10 @@ object BatteryReader {
                         BatteryManager.BATTERY_STATUS_FULL -> "Full"
                         else -> null
                     }
-                    val t = bi.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1)
-                    if (t != -1) {
+                    val t = bi.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
+                    if (bi.hasExtra(BatteryManager.EXTRA_TEMPERATURE)) {
                         tempBmRaw = t
-                        tempBm = t / 10.0
+                        tempBm = ThermalSemantics.deciCelsius(t)
                     }
                     // 电量百分比：EXTRA_LEVEL / EXTRA_SCALE（scale 通常 100）
                     val lvl = bi.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
@@ -337,7 +336,7 @@ object BatteryReader {
             voltage = Units.safeVoltage(mainVoltUv?.div(1_000_000.0) ?: bmVoltMv?.div(1000.0)),
             currentA = Units.safeCurrent(mainCurUa?.div(1_000_000.0)),
             powerW = powerUw?.div(1_000_000.0)?.takeIf { kotlin.math.abs(it) <= 150.0 },
-            tempC = Units.safeTemp(tempRaw?.div(10.0) ?: tempBm),
+            tempC = ThermalSemantics.batteryTemperature(tempRaw, tempBmRaw),
             tempBmC = tempBm,
             tempBmRaw = tempBmRaw,
             chargeFull = full,
@@ -455,14 +454,12 @@ object CpuReader {
     }
 
     // M19: scaling_max_freq 接近 boot 恒定，60s 缓存一次
-    private val maxCache = ConcurrentHashMap<Int, Int?>()
-    private val maxRawCache = ConcurrentHashMap<Int, Int?>()
-    private val maxCacheAt = ConcurrentHashMap<Int, Long>()
+    private val maxCache = CpuFrequencyCache()
 
     fun read(priv: ((String) -> String?)?, rootOn: Boolean, curOverride: Map<Int, Int>? = null): List<CpuCore> = possibleCores.map { i ->
         val base = "/sys/devices/system/cpu/cpu$i/cpufreq"
-        val now = System.currentTimeMillis()
-        val max = if (now - (maxCacheAt[i] ?: 0L) > 60_000) {
+        val access = when { rootOn -> 2; priv != null -> 1; else -> 0 }
+        val max = maxCache.read(i, access) {
             // v20.15: 读取链 ① scaling_max_freq（A710/X2 App 域可读）→
             // ② cpuinfo_max_freq（探针 444 权限 App 域全可读，静态硬件上限，
             //    覆盖 A510 scaling EACCES 的场景）→ ③ Root su 补读；
@@ -472,15 +469,8 @@ object CpuReader {
             if (v == null && priv != null) {
                 v = priv("cat $base/scaling_max_freq 2>/dev/null")?.trim()?.toIntOrNull()
             }
-            run {
-                // v0.23.0: 单位阈值归一化（>100_000 视为 kHz÷1000，否则视为已 MHz）；
-                // maxRawCache 仍存原始值，CSV RAW 区原样输出
-                maxCache[i] = Units.cpuFreqMHz(v)
-                maxRawCache[i] = v
-                maxCacheAt[i] = now
-                maxCache[i]   // 块返回 Int?（赋值语句返回 Unit，不写会让 max 推断成 Any?）
-            }
-        } else maxCache[i]
+            v
+        }
         var curKHz = curOverride?.get(i) ?: Sysfs.readInt("$base/scaling_cur_freq")
         // v0.24: App 域读不到当前频率时用提权补读（MTK/其他平台 shell 可读）
         if (curKHz == null && priv != null) {
@@ -493,9 +483,9 @@ object CpuReader {
             // v0.23.0: 单位阈值归一化（>100_000 视为 kHz÷1000，否则视为已 MHz）；
             // freqKHz RAW 字段仍存原始值
             freqMHz = Units.cpuFreqMHz(curKHz),
-            maxMHz = max,
+            maxMHz = max.mhz,
             freqKHz = curKHz,
-            maxKHz = maxRawCache[i],
+            maxKHz = max.raw,
         )
     }
 
@@ -741,52 +731,7 @@ object GpuReader {
             name.contains("powervr")
 }
 
-/* v1.0.1 修复（真机实测 2026-09-27）：/sys/class/thermal 里混着大量**不是温度**的节点，
- * 以及内核从不更新的占位/失效节点，之前被一律当"实时温度"显示并按温度上色（红/橙/绿），
- * 表现为"某个热区数值卡死、重启无效"。实测 87 个 zone 里 10 秒内有 52 个完全不变，其中：
- *   - -273000（传感器未接/未初始化）如 mmw0..3 / sdr1* / mmw-ific0
- *   - 恒定占位值如 pm8350c_tz=37000、pm8350b_tz、cpuss-0=33100、camera-0/1=31400
- *   - 根本不是温度：bcl-lvl*、sub1*、mmw_pa*、socd、vbat、usb、ibat-lvl*、sdr*、isense_trim
- * 处理：非温度节点直接不进温度列表与统计；哨兵值（≤ -200°C）同理剔除。
- * 说明：这两个判定放在文件级，供 ThermalReader 与批量读取通道共用。 */
-private val NON_TEMP_PATTERNS = listOf(
-    "bcl-lvl", "bcl_lvl", "ibat-lvl", "sub1", "mmw_pa", "mmw-", "sdr", "socd",
-    "vbat", "usb", "isense_trim", "_pa", "modem-cfg", "lte-cc",
-)
-
-/** 是否为"温度类"节点（排除标志位/电压/电流/状态类节点） */
-private fun isTemperatureZone(name: String): Boolean =
-    NON_TEMP_PATTERNS.none { name.contains(it, ignoreCase = true) }
-
-/** 哨兵值判定：≤ -200°C 视为"传感器不存在"（内核填 -273000 之类） */
-private fun isSentinel(tempMC: Int?): Boolean = tempMC != null && tempMC <= -200_000
-
-/* v1.0.2 修复：**数值貌似正常、其实内核从不更新**的热区（用户反馈"某个热区卡死"）。
- * 实测：ToF therm 恒 46.9°、pm8350c_tz 恒 37.0°、camera-0/1 恒 31.4°、cpuss-0 恒 33.1° 等，
- * 10 秒内 52/87 个 zone 完全不变——重启当然无效，因为内核本来就不喂数据。
- * 判定：同一 zone 的原始 m°C 连续 [STALE_SAMPLES] 次采样完全相同 → 视为"未上报"，不再显示、
- * 不参与最高结温/平均/距温度红线等任何统计。
- * 阈值取 45 次（前台约 45 秒）：真实温度在一个运行中的机器上几乎不可能 45 秒零变化，
- * 而失效占位值永远不变，因此这一判据能稳定区分两者。 */
-private const val STALE_SAMPLES = 45
-/** 判据从"逐位相同"放宽为"相邻采样波动 ≤ 0.3°C"（v1.0.3）。
- *  原因：ToF therm 这类失灵传感器（实测恒显示 46.9°）原始值其实在 46850↔46900 之间微跳，
- *  "逐位相同"永远不触发；按显示精度（0.1°C）判断才能覆盖。
- *  真实热区在 45 秒内的漂移远大于 0.3°C，因此不会误伤。 */
-private const val STALE_DRIFT_MC = 300
-private val zoneTrack = HashMap<Int, Pair<Int?, Int>>()   // zoneId -> (上次 tempMC, 连续稳定次数)
-
-/** 记录本次采样并返回该 zone 是否已达"未上报"判据 */
-private fun staleZone(id: Int, tempMC: Int?): Boolean {
-    val prev = zoneTrack[id]
-    val stable = prev != null && prev.first != null && tempMC != null &&
-        kotlin.math.abs(tempMC - prev.first!!) <= STALE_DRIFT_MC
-    val count = if (stable) prev!!.second + 1 else 0
-    zoneTrack[id] = tempMC to count
-    return count >= STALE_SAMPLES
-}
-
-/** 热区：84 zone。App 域 EACCES → NEED_PRIV；Shizuku 激活时整表读取 */
+/** 依内核 ABI 读取 m°C；只过滤明确的电气量和无效值，稳定/低温读数仍然有效。 */
 object ThermalReader {
 
     /** 免提权通道：尝试直读所有 zone（A41 上 App 域全拒，用于判定状态） */
@@ -794,14 +739,8 @@ object ThermalReader {
         val root = thermalRoot()
         val zones = zoneNames(root)
         return zones.mapNotNull { z ->
-            if (!isTemperatureZone(z.second)) return@mapNotNull null
             val v = Sysfs.readInt("$root/thermal_zone${z.first}/temp")
-            if (isSentinel(v)) return@mapNotNull null
-            if (staleZone(z.first, v)) return@mapNotNull null   // v1.0.2: 长期不更新 → 视为未上报
-            // v0.28.2: 物理范围钳制 -40..150°C，超界 → tempC=null（占位 NEED_PRIV），raw m°C 仍留证
-            val tc = Units.safeTemp(v?.div(1000.0))
-            ThermalZone(z.first, z.second, tc,
-                if (tc != null) DataState.OK else DataState.NEED_PRIV, Priv.SHIZUKU, tempMC = v)
+            TelemetryParsers.thermalZone(z.first, z.second, v, DataState.NEED_PRIV, Priv.FREE)
         }
     }
 
@@ -818,13 +757,13 @@ object ThermalReader {
         val zones = dir.listFiles()?.filter { it.name.startsWith("thermal_zone") } ?: emptyList()
         return zones.mapNotNull { z ->
             val id = z.name.removePrefix("thermal_zone").toIntOrNull() ?: return@mapNotNull null
-            val name = Sysfs.read("${z.path}/type") ?: ""
+            val name = Sysfs.read("${z.path}/type")?.takeIf { it.isNotBlank() } ?: z.name
             id to name
         }.sortedBy { it.first }
     }
 
     fun topN(zones: List<ThermalZone>, n: Int = 8): List<ThermalZone> =
-        zones.filter { it.tempC != null && it.tempC > 0 }   // 负值=未使能占位，不参与排序
+        zones.filter { it.tempSafe != null }
             .sortedByDescending { it.tempC }.take(n)
 }
 
@@ -856,28 +795,16 @@ object BulkReader {
 
     @Volatile private var zoneTypes: Map<Int, String>? = null
     @Volatile private var coolingMeta: Map<Int, Pair<String, Int>>? = null
+    @Volatile private var thermalPath = "/sys/class/thermal"
+    @Volatile private var thermalMetaAt = 0L
+    @Volatile private var thermalAccess: Priv? = null
 
     // v0.27.2: grep 多文件一次 fork（原循环 ~170 fork，首读 2s+）
-    private val ZONE_TYPE_CMD =
-        "grep -H \"\" /sys/class/thermal/thermal_zone*/type 2>/dev/null"
-    private val COOLING_SCAN_CMD =
-        "echo \"==TYPES==\"; grep -H \"\" /sys/class/thermal/cooling_device*/type 2>/dev/null; " +
-        "echo \"==MAXS==\"; grep -H \"\" /sys/class/thermal/cooling_device*/max_state 2>/dev/null"
-
-    // 关键热缓解部件白名单：模式匹配（多厂商 cooling_device type），只对这些每秒读 cur_state
-    // （其余大量 modem/PA 255 级不每秒读）。高频项保留快速匹配，其余按 contains 模式。
-    private val COOLING_QUICK = setOf(
-        "gpu", "ufs", "battery", "cdsp", "cdsp_hw", "wlan",
-    )
-
-    private fun isCoolingRelevant(type: String): Boolean =
-        type in COOLING_QUICK ||
-            type.contains("thermal-cpufreq") || type.contains("thermal-devfreq") ||
-            type.contains("mali") || type.contains("ddr") || type.contains("gpu") ||
-            type.contains("display") || type.contains("panel") || type.contains("battery") ||
-            type.contains("cdsp") || type.contains("ufs") || type.contains("wlan") ||
-            type.contains("kgsl") ||
-            type.contains("mtk-cpufreq") || type.contains("mtk-")
+    private fun zoneTypeCommand(path: String) =
+        "grep -H \"\" $path/thermal_zone*/type 2>/dev/null"
+    private fun coolingScanCommand(path: String) =
+        "echo \"==TYPES==\"; grep -H \"\" $path/cooling_device*/type 2>/dev/null; " +
+        "echo \"==MAXS==\"; grep -H \"\" $path/cooling_device*/max_state 2>/dev/null"
 
     /** PSU uevent 多行累积器：一次 cat uevent 拿全部键，替代 6 次逐文件 cat */
     private class MPsu(val dir: String, val type: String) {
@@ -898,13 +825,25 @@ object BulkReader {
         fun build() = PsuLine(dir, type, vNow, cNow, ivNow, icNow)
     }
 
-    fun readShizuku(): Bulk? = readWith { ShizukuBridge.exec(it) }
-    fun readRoot(): Bulk? = readWith { RootBridge.exec(it) }
+    fun readShizuku(): Bulk? = readWith(Priv.SHIZUKU) { ShizukuBridge.exec(it) }
+    fun readRoot(): Bulk? = readWith(Priv.ROOT) { RootBridge.exec(it) }
 
-    private fun readWith(exec: (String) -> String?): Bulk? {
+    @Synchronized private fun readWith(privilege: Priv, exec: (String) -> String?): Bulk? {
+        val now = System.nanoTime() / 1_000_000L
+        if (thermalAccess != privilege || now - thermalMetaAt >= 60_000L) {
+            zoneTypes = null
+            coolingMeta = null
+            thermalAccess = privilege
+            thermalMetaAt = now
+        }
         // 首读：zone type（恒定，缓存）
         if (zoneTypes == null) {
-            val out = exec(ZONE_TYPE_CMD)
+            thermalPath = "/sys/class/thermal"
+            var out = exec(zoneTypeCommand(thermalPath))
+            if (out.isNullOrBlank()) {
+                thermalPath = "/sys/devices/virtual/thermal"
+                out = exec(zoneTypeCommand(thermalPath))
+            }
             val parsed = out?.lines()?.mapNotNull { l ->
                 // /sys/class/thermal/thermal_zone12/type:cpu-thermal
                 val id = l.substringAfter("thermal_zone").substringBefore("/").toIntOrNull()
@@ -912,11 +851,11 @@ object BulkReader {
                 val v = l.substringAfterLast(":").trim()
                 if (v.isEmpty()) null else id to v
             }?.toMap()
-            if (parsed.isNullOrEmpty()) return null
-            zoneTypes = parsed
+            // No thermal nodes must not disable the independent /proc and CPU frequency bulk reads.
+            zoneTypes = parsed ?: emptyMap()
         }
         if (coolingMeta == null) {
-            val out = exec(COOLING_SCAN_CMD)
+            val out = exec(coolingScanCommand(thermalPath))
             val tmap = HashMap<Int, String>()
             val mmax = HashMap<Int, Int>()
             var cm = 0
@@ -937,36 +876,32 @@ object BulkReader {
                     }
                 }
             }
-            if (tmap.isNotEmpty()) {
-                coolingMeta = tmap.mapValues { (id, t) -> t to (mmax[id] ?: -1) }
-            }
+            coolingMeta = tmap.mapValues { (id, t) -> t to (mmax[id] ?: -1) }
         }
         val types = zoneTypes ?: return null
         val meta = coolingMeta ?: emptyMap()
-        val coolIds = meta.filter { isCoolingRelevant(it.value.first) }.keys.sorted()
+        val coolIds = meta.keys.sorted()
 
         // 每秒命令：zone temp + load + stat + 白名单 cooling cur（同一 shell 调用，不额外 fork）
         // v0.27.2: grep 合并多文件，fork 250+ → ~20，bulk 2.0s → 0.45s
         val sb = StringBuilder("{")
-        sb.append(" grep -H \"\" /sys/class/thermal/thermal_zone*/temp 2>/dev/null;")
+        sb.append(" grep -H \"\" $thermalPath/thermal_zone*/temp 2>/dev/null;")
         sb.append(" echo \"==LOAD==\"; cat /proc/loadavg;")
         sb.append(" echo \"==STAT==\"; grep -E \"^cpu[0-9]* \" /proc/stat;")
         if (coolIds.isNotEmpty()) {
             sb.append(" echo \"==COOL==\";")
-            for (cid in coolIds) {
-                sb.append(" echo \"$cid|\$(cat /sys/class/thermal/cooling_device$cid/cur_state 2>/dev/null)\";")
-            }
+            sb.append(" grep -H \"\" $thermalPath/cooling_device*/cur_state 2>/dev/null;")
         }
         sb.append(" echo \"==CPUFREQ==\"; grep -H \"\" /sys/devices/system/cpu/cpu[0-9]/cpufreq/scaling_cur_freq /sys/devices/system/cpu/cpu[1-9][0-9]/cpufreq/scaling_cur_freq 2>/dev/null;")
         sb.append(" echo \"==PSU==\"; for d in /sys/class/power_supply/*; do echo \"\${d##*/}|\$(cat \$d/type 2>/dev/null)|\$(cat \$d/uevent 2>/dev/null)\"; done;")
         sb.append(" }")
         val out = exec(sb.toString()) ?: return null
-        return parseBulk(out, types, meta, coolIds)
+        return parseBulk(out, types, meta, privilege)
     }
 
-    private fun parseBulk(
+    internal fun parseBulk(
         out: String, types: Map<Int, String>,
-        meta: Map<Int, Pair<String, Int>>, coolIds: List<Int>,
+        meta: Map<Int, Pair<String, Int>>, privilege: Priv,
     ): Bulk? {
         val zones = mutableListOf<ThermalZone>()
         var load: String? = null
@@ -989,15 +924,8 @@ object BulkReader {
                     val id = l.substringAfter("thermal_zone").substringBefore("/").toIntOrNull()
                     val v = l.substringAfterLast(":").trim().toIntOrNull()
                     val name = types[id]
-                    // v1.0.1: 非温度节点与哨兵值（≤ -200°C，传感器不存在）不进列表与统计
-                    // v1.0.2: 长期零变化（内核不更新）的节点同样剔除
-                    if (id != null && name != null && isTemperatureZone(name) &&
-                        !isSentinel(v) && !staleZone(id, v)) {
-                        // v0.28.2: 物理范围钳制 -40..150°C，超界 → tempC=null（UNAVAILABLE），raw m°C 仍留证
-                        val tc = Units.safeTemp(v?.div(1000.0))
-                        zones.add(ThermalZone(id, name, tc,
-                            if (tc != null) DataState.OK else DataState.UNAVAILABLE,
-                            Priv.SHIZUKU, tempMC = v))
+                    if (id != null && name != null) {
+                        TelemetryParsers.thermalZone(id, name, v, DataState.UNAVAILABLE, privilege)?.let(zones::add)
                     }
                 }
                 mode == 2 -> if (l.isNotBlank()) load = l.trim()
@@ -1006,22 +934,20 @@ object BulkReader {
                     else if (l.startsWith("cpu")) coreStats.add(l.trim())
                 }
                 mode == 4 -> {
-                    val p = l.split("|")
-                    if (p.size >= 2) {
-                        val id = p[0].toIntOrNull()
-                        val cur = p[1].toIntOrNull()
+                    if (l.contains("/cooling_device") && l.contains("/cur_state:")) {
+                        val id = l.substringAfter("/cooling_device").substringBefore('/').toIntOrNull()
                         val m = meta[id]
                         if (id != null && m != null) {
                             val mx = if (m.second >= 0) m.second else null
+                            val cur = l.substringAfterLast(':').trim().toIntOrNull()
+                                ?.takeIf { it >= 0 && (mx == null || it <= mx) }
                             cooling.add(CoolingDev(id, m.first, cur, mx))
                         }
                     }
                 }
                 mode == 5 -> {
                     // /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq:1689600
-                    val id = l.substringAfter("/cpu").substringBefore("/").toIntOrNull()
-                    val v = l.substringAfterLast(":").trim().toIntOrNull()
-                    if (id != null && v != null) cpuCur[id] = v
+                    TelemetryParsers.cpuFrequency(l)?.let { (id, value) -> cpuCur[id] = value }
                 }
                 mode == 6 -> {
                     if (l.startsWith("POWER_SUPPLY_")) {
@@ -1043,95 +969,28 @@ object BulkReader {
     }
 }
 
-/** Thermal HAL 低频读取（dumpsys thermalservice，节流 5s）：官方热状态 / HAL 分类温度 / 阈值红线。
- *  不并入 1Hz 批量（dumpsys 较慢，会拖慢主采样）；纯字符串解析，无正则。 */
+/** Thermal HAL 低频读取；失败读数最多保留 30 秒，避免把失效缓存显示为当前温度。 */
 object ThermalHalReader {
 
     data class HalData(
         val status: Int?,
         val temps: List<HalTemp>,
         val thresholds: List<ThermalThreshold>,
+        /** Normalized exact names identified as voltage/current/percentage by the live HAL. */
+        val nonTemperatureNames: Set<String> = emptySet(),
     )
 
-    @Volatile private var lastAt = 0L
-    @Volatile private var cached: HalData? = null
+    private val cache = ThermalHalCache()
 
     /** v0.27.0: 只读缓存（主采样热路径调用，不触发 dumpsys）；刷新由 ViewModel 独立协程负责 */
-    fun cachedOnly(): HalData? = cached
+    fun cachedOnly(): HalData? = cache.current()
 
-    fun get(exec: (String) -> String?, force: Boolean = false): HalData? {
-        val now = System.currentTimeMillis()
-        if (!force && cached != null && now - lastAt < 5000) return cached
-        // P1-1: out 为空/blank（dumpsys 偶发空、格式漂移）时不推进节流、不清空好缓存，下拍立即重试
-        val out = exec("dumpsys thermalservice")
-        if (out.isNullOrBlank()) return cached
-
-        val status = out.lineSequence().mapNotNull { l ->
-            val t = l.trim()
-            if (t.startsWith("Thermal Status:"))
-                t.removePrefix("Thermal Status:").trim().toIntOrNull() else null
-        }.firstOrNull()
-
-        // 仅解析 "Current temperatures from HAL:" 段（跳过 Cached 历史峰值，避免误读为当前）
-        val temps = mutableListOf<HalTemp>()
-        val curIdx = out.indexOf("Current temperatures from HAL:")
-        val coolIdx = out.indexOf("Current cooling devices from HAL:")
-        if (curIdx >= 0 && coolIdx > curIdx) {
-            out.substring(curIdx, coolIdx).lineSequence().forEach { l ->
-                if (l.contains("Temperature{mValue=")) parseTempLine(l)?.let { temps.add(it) }
-            }
-        }
-
-        // 阈值（恒定）：hotThrottlingThresholds[3]=降频, [6]=关机；NaN→null
-        val thresholds = mutableListOf<ThermalThreshold>()
-        val thIdx = out.indexOf("Temperature static thresholds")
-        if (thIdx >= 0) {
-            out.substring(thIdx).lineSequence().forEach { l ->
-                if (l.contains(".hotThrottlingThresholds ="))
-                    parseThreshLine(l)?.let { thresholds.add(it) }
-            }
-        }
-
-        // P1-1: 解析不出任何温度（格式漂移）且已有好缓存 → 保留旧值，不覆盖为空、不推进节流
-        if (temps.isEmpty() && cached != null) return cached
-        // 阈值/状态恒定：本次偶发解析丢失时沿用旧缓存，避免红线卡/徽章闪烁消失
-        val finalThresholds = thresholds.ifEmpty { cached?.thresholds ?: thresholds }
-        val finalStatus = status ?: cached?.status
-        lastAt = now
-        cached = HalData(finalStatus, temps, finalThresholds)
-        return cached
-    }
-
-    private fun extract(s: String, key: String, end: String): String? {
-        val i = s.indexOf(key)
-        if (i < 0) return null
-        val from = i + key.length
-        val j = s.indexOf(end, from)
-        return if (j < 0) null else s.substring(from, j)
-    }
-
-    // Temperature{mValue=34.9, mType=0, mName=CPU0, mStatus=0}
-    private fun parseTempLine(line: String): HalTemp? {
-        val mv = extract(line, "mValue=", ",") ?: return null
-        val mt = extract(line, "mType=", ",") ?: return null
-        val mn = extract(line, "mName=", ",") ?: return null
-        val mvRaw = mv.trim()
-        // P2-1: "NaN".toDoubleOrNull() 会返回 Double.NaN（合法解析），需显式转 null 防 UI 显示 NaN
-        val temp = if (mvRaw == "NaN") null else mvRaw.toDoubleOrNull()
-        return HalTemp(mn.trim(), mt.trim().toIntOrNull() ?: return null, temp)
-    }
-
-    // {.type = CPU, .name = CPU0, .hotThrottlingThresholds = [NaN,...,95.0,...,115.0], ...}
-    private fun parseThreshLine(line: String): ThermalThreshold? {
-        val type = extract(line, ".type = ", ",") ?: return null
-        val name = extract(line, ".name = ", ",") ?: return null
-        val arr = extract(line, ".hotThrottlingThresholds = [", "]") ?: return null
-        val parts = arr.split(",").map { it.trim() }
-        fun at(i: Int) = parts.getOrNull(i)?.let {
-            if (it == "NaN" || it.isBlank()) null else it.toDoubleOrNull() }
-        val th = at(3); val sh = at(6)
-        if (th == null && sh == null) return null
-        return ThermalThreshold(name.trim(), type.trim(), th, sh)
+    @Synchronized fun get(exec: (String) -> String?, force: Boolean = false): HalData? {
+        if (!force && !cache.needsRefresh()) return cache.current()
+        val out = exec("dumpsys thermalservice") ?: return cache.current()
+        val parsed = ThermalDumpParser.parse(out) ?: return cache.current()
+        cache.update(parsed)
+        return cache.current()
     }
 }
 

@@ -19,6 +19,7 @@ import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -40,6 +41,7 @@ class MioBridge(private val activity: Activity) {
     companion object {
         const val METHOD_CHANNEL = "com.a41probe.monitor/native"
         const val EVENT_CHANNEL = "com.a41probe.monitor/events"
+        private const val CSV_REQUEST_CODE = 4102
     }
 
     val telemetry = TelemetryEngine(activity)
@@ -53,9 +55,15 @@ class MioBridge(private val activity: Activity) {
     private var disposed = false
 
     @Volatile private var pendingStartAgentAfterPermission = false
+    private class CsvRequest(val result: MethodChannel.Result) {
+        var document: CsvExporter.Document? = null
+        var writing = false
+    }
+    private var pendingCsv: CsvRequest? = null
 
     fun attach(messenger: BinaryMessenger) {
         AppPreferences.init(appContext)
+        telemetry.listener = ::emit
         telemetry.start()
 
         val mc = MethodChannel(messenger, METHOD_CHANNEL)
@@ -135,7 +143,6 @@ class MioBridge(private val activity: Activity) {
 
     fun onBackground() {
         telemetry.setBackground(true)
-        telemetry.setSensorsActive(false)
     }
 
     fun onNewIntentForBridge() {
@@ -228,8 +235,15 @@ class MioBridge(private val activity: Activity) {
             "getSnapshot" -> result.success(telemetry.frameMap())
             "quickRefresh" -> { telemetry.quickRefresh(); result.success(true) }
             "forceRefresh" -> {
-                telemetry.forceRefresh()
-                result.success(true)
+                scope.launch {
+                    try {
+                        result.success(telemetry.forceRefresh())
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        result.error("COLLECTION_FAILED", e.message ?: "采集失败，请重试", null)
+                    }
+                }
             }
             "refreshShizuku" -> { telemetry.refreshShizuku(); result.success(true) }
             "requestShizukuPermission" -> {
@@ -281,13 +295,7 @@ class MioBridge(private val activity: Activity) {
                 }
             }
             "exportCsv" -> {
-                scope.launch {
-                    val msg = withContext(Dispatchers.IO) {
-                        runCatching { CsvExporter.export(appContext, telemetry.snapshot) }
-                            .getOrElse { "导出失败: ${it.message}" }
-                    }
-                    result.success(msg)
-                }
+                exportCsv(result)
             }
             "requestBatteryWhitelist" -> result.success(requestBatteryWhitelist())
             "isBatteryWhitelisted" -> result.success(isIgnoringBatteryOptimizations())
@@ -349,8 +357,7 @@ class MioBridge(private val activity: Activity) {
                 appContext.getSharedPreferences(AgentService.PREFS, Context.MODE_PRIVATE)
                     .edit().putBoolean(AgentService.KEY_KEEP_AWAKE, v).apply()
                 if (AgentState.running.value) {
-                    AgentService.stop(appContext)
-                    AgentService.start(appContext)
+                    AgentService.updateLocks(appContext)
                 }
                 result.success(true)
             }
@@ -369,6 +376,10 @@ class MioBridge(private val activity: Activity) {
     fun dispose() {
         if (disposed) return
         disposed = true
+        pendingCsv?.let { request ->
+            pendingCsv = null
+            runCatching { request.result.error("BRIDGE_DISPOSED", "导出已取消：页面已关闭", null) }
+        }
         forwardJobs.forEach { it.cancel() }
         forwardJobs = emptyList()
         methodChannel?.setMethodCallHandler(null)
@@ -376,7 +387,83 @@ class MioBridge(private val activity: Activity) {
         eventChannel?.setStreamHandler(null)
         eventChannel = null
         eventSink = null
+        telemetry.listener = null
         telemetry.dispose()
         scope.cancel()
+    }
+
+    private fun exportCsv(result: MethodChannel.Result) {
+        if (pendingCsv != null) {
+            result.success("正在导出中，请稍候")
+            return
+        }
+        val request = CsvRequest(result)
+        pendingCsv = request
+        scope.launch {
+            try {
+                val document = withContext(Dispatchers.IO) {
+                    CsvExporter.prepare(appContext, telemetry.snapshot)
+                }
+                if (disposed || pendingCsv !== request) return@launch
+                request.document = document
+                if (Build.VERSION.SDK_INT >= 29) {
+                    val message = withContext(Dispatchers.IO) {
+                        CsvExporter.writeToDownloads(appContext, document.name, document.content)
+                    }
+                    finishCsv(request, message)
+                } else {
+                    val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "text/csv"
+                        putExtra(Intent.EXTRA_TITLE, document.name)
+                    }
+                    @Suppress("DEPRECATION")
+                    activity.startActivityForResult(intent, CSV_REQUEST_CODE)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ActivityNotFoundException) {
+                finishCsv(request, "导出失败：没有可用的系统文件选择器")
+            } catch (e: Exception) {
+                finishCsv(request, "导出失败：${e.message ?: "无法准备文件"}")
+            }
+        }
+    }
+
+    fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+        if (requestCode != CSV_REQUEST_CODE) return false
+        val request = pendingCsv ?: return true
+        if (request.writing) return true
+        if (resultCode != Activity.RESULT_OK) {
+            finishCsv(request, "已取消导出")
+            return true
+        }
+        val uri = data?.data
+        val document = request.document
+        if (uri == null || document == null) {
+            finishCsv(request, "导出失败：未取得保存位置")
+            return true
+        }
+        // Clear the prepared document so a duplicated activity result cannot write twice.
+        request.document = null
+        request.writing = true
+        scope.launch {
+            val message = withContext(Dispatchers.IO) {
+                runCatching {
+                    appContext.contentResolver.openOutputStream(uri, "wt")?.use { stream ->
+                        stream.write(document.content.toByteArray(Charsets.UTF_8))
+                    } ?: error("无法打开保存位置")
+                    "已导出：${document.name}"
+                }.getOrElse { "导出失败：${it.message}" }
+            }
+            finishCsv(request, message)
+        }
+        return true
+    }
+
+    private fun finishCsv(request: CsvRequest, message: String) {
+        if (pendingCsv !== request) return
+        pendingCsv = null
+        if (!disposed) request.result.success(message)
     }
 }

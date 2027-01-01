@@ -12,6 +12,7 @@ import '../state/mio_store.dart';
 import '../ui/icons/app_glyphs.dart';
 import '../ui/icons/mio_glyphs.dart';
 import '../ui/mio_haptics.dart';
+import '../ui/mio_ambient_background.dart';
 import '../ui/mio_overlays.dart';
 
 /// Reference branch main tabs: 仪表盘 / CPU / GPU / 电池 / 温度 (5 fixed dock items).
@@ -21,13 +22,14 @@ enum MioTab { dash, cpu, gpu, battery, thermal }
 
 typedef MioSwitchTab = void Function(MioTab tab);
 
-final List<({MioTab tab, Glyph glyph, String label})> kMioNavItems = <({MioTab tab, Glyph glyph, String label})>[
-  (tab: MioTab.dash, glyph: AppGlyphs.dashboard, label: '仪表盘'),
-  (tab: MioTab.cpu, glyph: AppGlyphs.cpu, label: 'CPU'),
-  (tab: MioTab.gpu, glyph: AppGlyphs.gpu, label: 'GPU'),
-  (tab: MioTab.battery, glyph: MioGlyphs.battery, label: '电池'),
-  (tab: MioTab.thermal, glyph: MioGlyphs.thermometer, label: '温度'),
-];
+final List<({MioTab tab, Glyph glyph, String label})> kMioNavItems =
+    <({MioTab tab, Glyph glyph, String label})>[
+      (tab: MioTab.dash, glyph: AppGlyphs.dashboard, label: '仪表盘'),
+      (tab: MioTab.cpu, glyph: AppGlyphs.cpu, label: 'CPU'),
+      (tab: MioTab.gpu, glyph: AppGlyphs.gpu, label: 'GPU'),
+      (tab: MioTab.battery, glyph: MioGlyphs.battery, label: '电池'),
+      (tab: MioTab.thermal, glyph: MioGlyphs.thermometer, label: '温度'),
+    ];
 
 /// Controller handle so child pages (e.g. Dashboard card taps) can switch tabs
 /// through the exact same FlClash transition pipeline.
@@ -43,8 +45,8 @@ class MioShellController extends ChangeNotifier {
 }
 
 /// FlClash _HomeShell pipeline + branch layout chrome:
-/// - global floating glass top bar on the 5 main tabs ("Mio 澪 + model", privilege
-///   popover pill, freshness dot badge, settings gear)
+/// - floating glass top bar with device name, permission menu, stale warning
+///   and settings
 /// - bottom NavigationDock (floating) / NavigationBar / wide NavigationSidebar
 /// - _MioPageViewHost virtual slot swapping + SnapshotWidget cross-fade pipeline
 class MioShell extends StatefulWidget {
@@ -103,9 +105,9 @@ class _MioShellState extends State<MioShell> {
     widget.controller.goTo(index);
   }
 
-  /// NavigationDock already ticks on every index change; NavigationBar and
-  /// NavigationSidebar rows are bare GestureDetectors, so they get the tick
-  /// from Mio's unified haptic vocabulary instead.
+  /// A committed navigation action gets one tick across every layout. Prism's
+  /// dock also ticks while dragging between destinations; unified routing
+  /// merges a nearby drag tick with this commit.
   void _handleToTabTicked(int index) {
     if (index == widget.controller.index) return;
     MioHaptics.selection();
@@ -169,21 +171,20 @@ class _MioShellState extends State<MioShell> {
       onPopInvokedWithResult: (didPop, result) {
         if (didPop) return;
         if (widget.controller.index != 0) {
-          _handleToTab(0);
+          _handleToTabTicked(0);
         }
       },
-      child: Surface(
-        color: store.pureBlack && Theme.of(context).brightness == Brightness.dark
-            ? const Color(0xFF000000)
-            : SurfaceLevel.page.colorOf(context.colorScheme),
+      child: MioAmbientBackground(
+        store: store,
         child: mobile
             ? PrismScaffold(
+                backgroundColor: Colors.transparent,
                 bar: ScaffoldBar(
-                      isCompact: false,
-                      listenable: widget.store,
-                      loading: widget.store.barLoading,
-                      builder: _buildGlobalBar,
-                    ),
+                  isCompact: false,
+                  listenable: widget.store,
+                  loading: widget.store.barLoading,
+                  builder: _buildGlobalBar,
+                ),
                 body: Column(
                   children: [
                     Expanded(
@@ -219,7 +220,7 @@ class _MioShellState extends State<MioShell> {
                                   child: NavigationDock(
                                     destinations: destinations,
                                     selectedIndex: current,
-                                    onSelected: _handleToTab,
+                                    onSelected: _handleToTabTicked,
                                   ),
                                 ),
                               ),
@@ -255,12 +256,13 @@ class _MioShellState extends State<MioShell> {
                   ),
                   Expanded(
                     child: PrismScaffold(
+                      backgroundColor: Colors.transparent,
                       bar: ScaffoldBar(
-                      isCompact: false,
-                      listenable: widget.store,
-                      loading: widget.store.barLoading,
-                      builder: _buildGlobalBar,
-                    ),
+                        isCompact: false,
+                        listenable: widget.store,
+                        loading: widget.store.barLoading,
+                        builder: _buildGlobalBar,
+                      ),
                       body: Stack(
                         children: [
                           Positioned.fill(
@@ -272,10 +274,7 @@ class _MioShellState extends State<MioShell> {
                             ),
                           ),
                           Positioned.fill(
-                            child: BottomInsetScope(
-                              inset: 0,
-                              child: pageHost,
-                            ),
+                            child: BottomInsetScope(inset: 0, child: pageHost),
                           ),
                         ],
                       ),
@@ -289,8 +288,7 @@ class _MioShellState extends State<MioShell> {
 }
 
 /// Branch-style background artwork: fixed at the bottom-right of the content area
-/// BELOW the translucent cards, 0.68 alpha in light theme / 0.48 in dark theme,
-/// top readability scrim gradient and 220ms crossfade on tab change.
+/// below the glass cards, with a light top scrim and the native tab crossfade.
 class _MioArtBackground extends StatelessWidget {
   const _MioArtBackground({required this.store, required this.tab});
 
@@ -317,7 +315,7 @@ class _MioArtBackground extends StatelessWidget {
     final h = store.artworkHeightDp;
     if (h <= 0) return const SizedBox.shrink();
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final artAlpha = dark ? 0.48 : 0.68;
+    final artAlpha = dark ? 0.60 : 0.74;
     final bg = SurfaceLevel.page.colorOf(context.colorScheme);
     final asset = _assetFor(tab);
 
@@ -356,8 +354,8 @@ class _MioArtBackground extends StatelessWidget {
                   end: Alignment.bottomCenter,
                   stops: const [0.0, 0.30, 0.58, 1.0],
                   colors: [
-                    bg.withValues(alpha: 0.85),
-                    bg.withValues(alpha: 0.50),
+                    bg.withValues(alpha: 0.70),
+                    bg.withValues(alpha: 0.18),
                     bg.withValues(alpha: 0.0),
                     bg.withValues(alpha: 0.0),
                   ],
@@ -387,7 +385,8 @@ class _BrandTitle extends StatelessWidget {
       children: [
         Text(
           'Mio 澪',
-          style: AppTextStyle.headline.of(context, emphasized: true)
+          style: AppTextStyle.headline
+              .of(context, emphasized: true)
               .copyWith(color: scheme.onSurface, letterSpacing: 0.2),
         ),
         if (model.isNotEmpty) ...[
@@ -397,7 +396,8 @@ class _BrandTitle extends StatelessWidget {
               model,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: AppTextStyle.caption1.of(context)
+              style: AppTextStyle.caption1
+                  .of(context)
                   .copyWith(color: scheme.onSurfaceVariant),
             ),
           ),
@@ -407,13 +407,35 @@ class _BrandTitle extends StatelessWidget {
   }
 }
 
-/// Privilege capsule ("Root" / "Shizuku" / "待授权" / "免提权") opening a native
-/// prism_ui PopupAnchor glass popover menu.
-class _PrivBadgePill extends StatelessWidget {
+/// A quiet permission shortcut opening prism_ui's native glass menu.
+class _PrivBadgePill extends StatefulWidget {
   const _PrivBadgePill({required this.store, required this.onOpenSettings});
 
   final MioStore store;
   final VoidCallback onOpenSettings;
+
+  @override
+  State<_PrivBadgePill> createState() => _PrivBadgePillState();
+}
+
+class _PrivBadgePillState extends State<_PrivBadgePill> {
+  bool _checking = false;
+  MioStore get store => widget.store;
+
+  Future<void> _checkPermissions() async {
+    if (_checking || !mounted) return;
+    setState(() => _checking = true);
+    try {
+      final msg = await store.oneClickAuth();
+      if (!mounted) return;
+      showMioBanner(msg, level: bannerLevelFromMessage(msg));
+      await store.refresh(force: true);
+    } catch (_) {
+      if (mounted) showMioBanner('权限检测失败，请重试', level: BannerLevel.warning);
+    } finally {
+      if (mounted) setState(() => _checking = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -421,67 +443,48 @@ class _PrivBadgePill extends StatelessWidget {
     final root = store.rootAvailable;
     final auth = store.shizukuAuthorized || store.shizukuActive;
     final up = store.shizukuServiceUp;
-    final label = root ? 'Root' : (auth ? 'Shizuku' : (up ? '待授权' : '免提权'));
-    final dot = root
-        ? const Color(0xFFE8930C)
-        : (auth ? const Color(0xFF18A957) : (up ? const Color(0xFFE8930C) : scheme.onSurfaceVariant));
-    final statusLine = root
-        ? 'Root 已激活 · 全参数可读'
-        : (auth
-            ? 'Shizuku 已激活 · 高级参数可读'
-            : (up ? 'Shizuku 服务运行中 · 点此处授权' : '当前免提权 · 授权后解锁更多参数'));
-
+    final label = _checking
+        ? '检测中…'
+        : (root ? 'Root' : (auth ? 'Shizuku' : (up ? '待授权' : '免提权')));
     return PopupAnchor(
       bare: true,
-      targetBuilder: (open) => PressSurface(
-        fill: label == '免提权' ? scheme.onSurface.opacity10 : dot.opacity15,
-        shape: AppShape.all(18),
-        onPressed: open,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 6,
-                height: 6,
-                decoration: BoxDecoration(shape: BoxShape.circle, color: dot),
-              ),
-              const SizedBox(width: 5),
-              Text(
-                label,
-                style: AppTextStyle.caption1.of(context, emphasized: true)
-                    .copyWith(color: scheme.onSurface),
-              ),
-            ],
+      targetBuilder: (open) => Tooltip(
+        message: '权限管理',
+        child: PressSurface(
+          fill: Colors.transparent,
+          shape: AppShape.all(18),
+          minimum: const BoxConstraints(minWidth: 48, minHeight: 48),
+          onPressed: _checking ? null : open,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Text(
+              label,
+              style: AppTextStyle.caption1
+                  .of(context)
+                  .copyWith(color: scheme.onSurfaceVariant),
+            ),
           ),
         ),
       ),
       popupBuilder: (_) => PopupMenu(
         items: [
           PopupMenuItem(
-            label: statusLine,
-            glyph: AppGlyphs.info,
-            onPressed: () {},
-          ),
-          PopupMenuItem(
-            label: '前往设置授权与管理',
+            label: '权限管理',
             glyph: AppGlyphs.settings,
-            section: const PopupMenuSection(),
             onPressed: () {
-              Future<void>.microtask(onOpenSettings);
-            },
-          ),
-          PopupMenuItem(
-            label: '一键提权检测',
-            glyph: AppGlyphs.bolt,
-            onPressed: () {
-              Future<void>.microtask(() async {
-                final msg = await store.oneClickAuth();
-                showMioBanner(msg, level: bannerLevelFromMessage(msg));
-                await store.refresh(force: true);
+              Future<void>.microtask(() {
+                if (mounted) widget.onOpenSettings();
               });
             },
+          ),
+          PopupMenuItem(
+            label: _checking ? '检测中…' : '检测权限',
+            glyph: AppGlyphs.bolt,
+            onPressed: _checking
+                ? null
+                : () {
+                    Future<void>.microtask(_checkPermissions);
+                  },
           ),
         ],
       ),
@@ -489,8 +492,8 @@ class _PrivBadgePill extends StatelessWidget {
   }
 }
 
-/// Freshness dot badge ("实时" / "启动中" / "停更 Xs") ticking once per second
-/// without rebuilding the surrounding shell.
+/// Only stale sampling needs a persistent status in the top bar. The local
+/// monotonic timer also detects a silent event-stream stall.
 class _FreshnessBadge extends StatefulWidget {
   const _FreshnessBadge({required this.store});
 
@@ -502,21 +505,23 @@ class _FreshnessBadge extends StatefulWidget {
 
 class _FreshnessBadgeState extends State<_FreshnessBadge> {
   Timer? _timer;
-  late int _nowMs;
+  final Stopwatch _sinceSample = Stopwatch();
+  int? _lastSuccessAt;
 
   @override
   void initState() {
     super.initState();
-    _nowMs = DateTime.now().millisecondsSinceEpoch;
+    _sinceSample.start();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
-      setState(() => _nowMs = DateTime.now().millisecondsSinceEpoch);
+      setState(() {});
     });
   }
 
   @override
   void dispose() {
     _timer?.cancel();
+    _sinceSample.stop();
     super.dispose();
   }
 
@@ -524,28 +529,33 @@ class _FreshnessBadgeState extends State<_FreshnessBadge> {
   Widget build(BuildContext context) {
     final scheme = context.colorScheme;
     final lastAt = asInt(widget.store.frame['lastSuccessAt']) ?? 0;
-    final age = lastAt > 0 ? (_nowMs - lastAt).clamp(0, 1 << 30) : -1;
-    final fresh = age >= 0 && age < 3000;
-    final text = age < 0
-        ? '启动中'
-        : (fresh ? '实时' : '停更 ${(age ~/ 1000)}s');
-    final dotColor = fresh
-        ? const Color(0xFF18A957)
-        : (age < 0 ? scheme.onSurfaceVariant : const Color(0xFFE8930C));
+    if (_lastSuccessAt != lastAt) {
+      _lastSuccessAt = lastAt;
+      _sinceSample.reset();
+    }
+    final stale =
+        asBool(widget.store.frame['isStale']) ||
+        _sinceSample.elapsedMilliseconds >= 3000;
+    if (!stale) return const SizedBox.shrink();
     return Tooltip(
-      message: '数据更新状态（超过 3 秒未更新显示停更秒数）',
+      message: '超过 3 秒未收到完整采样',
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           Container(
             width: 6,
             height: 6,
-            decoration: BoxDecoration(shape: BoxShape.circle, color: dotColor),
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: scheme.error,
+            ),
           ),
           const SizedBox(width: 4),
           Text(
-            text,
-            style: AppTextStyle.caption1.of(context).copyWith(color: scheme.onSurfaceVariant),
+            lastAt > 0 ? '数据停更' : '采样不可用',
+            style: AppTextStyle.caption1
+                .of(context)
+                .copyWith(color: scheme.error),
           ),
         ],
       ),
@@ -608,8 +618,9 @@ class _MioPageViewHost extends StatefulWidget {
 }
 
 class _MioPageViewHostState extends State<_MioPageViewHost> {
-  late final PageController _pageController =
-      PageController(initialPage: widget.controller.index);
+  late final PageController _pageController = PageController(
+    initialPage: widget.controller.index,
+  );
   final ValueNotifier<bool> _switching = ValueNotifier<bool>(false);
 
   List<int>? _order;
@@ -649,7 +660,7 @@ class _MioPageViewHostState extends State<_MioPageViewHost> {
   Future<void> _toPage(int index) async {
     if (!mounted || index < 0 || index >= kMioNavItems.length) return;
     final tabAnimation = widget.store.tabAnimation;
-    final reduceMotion = widget.store.reduceMotion;
+    final reduceMotion = widget.store.reduceMotion || context.disableAnimations;
     final isMobile = context.isMobileView;
     final slide = ++_slide;
     final page = _pageController.hasClients
@@ -744,7 +755,7 @@ class _MioPageViewHostState extends State<_MioPageViewHost> {
             ),
           );
           return _FadeTabPage(
-            key: ValueKey<String>('fade_${item.tab.name}'),
+            key: ValueKey<MioTab>(item.tab),
             controller: _pageController,
             switching: _switching,
             arrives: () => _arriving == index,
@@ -870,7 +881,8 @@ class _FadeTabPageState extends State<_FadeTabPage> {
     final controller = widget.controller;
     if (!controller.hasClients) return 0;
     final metrics = controller.position;
-    if (!metrics.hasContentDimensions || metrics.viewportDimension == 0) return 0;
+    if (!metrics.hasContentDimensions || metrics.viewportDimension == 0)
+      return 0;
     final page = metrics.pixels / metrics.viewportDimension;
     return (widget.position - page).clamp(-1.0, 1.0);
   }
@@ -878,7 +890,10 @@ class _FadeTabPageState extends State<_FadeTabPage> {
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: Listenable.merge(<Listenable>[widget.controller, widget.switching]),
+      animation: Listenable.merge(<Listenable>[
+        widget.controller,
+        widget.switching,
+      ]),
       builder: (_, child) {
         final offset = _delta;
         final switching = widget.switching.value;

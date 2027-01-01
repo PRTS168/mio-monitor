@@ -137,7 +137,10 @@ sealed class RemoteMessage {
             fun intList(key: String): List<Int?> {
                 val arr = cpu?.optJSONArray(key) ?: return emptyList()
                 return (0 until arr.length()).map {
-                    if (arr.isNull(it)) null else arr.optInt(it)
+                    if (arr.isNull(it)) null else arr.optDouble(it).let { value ->
+                        if (value.isFinite() && value >= Int.MIN_VALUE && value <= Int.MAX_VALUE && value % 1.0 == 0.0)
+                            value.toInt() else null
+                    }
                 }
             }
             fun strList(key: String): List<String> {
@@ -151,7 +154,7 @@ sealed class RemoteMessage {
                 RemoteHalTemp(
                     name = h.optString("name"),
                     type = h.optInt("type", -1),
-                    tempC = if (h.isNull("temp")) null else h.optDouble("temp"),
+                    tempC = if (h.isNull("temp")) null else h.optDouble("temp").takeIf { value -> value.isFinite() },
                 )
             }
             val coolArr = o.optJSONArray("cooling")
@@ -160,9 +163,9 @@ sealed class RemoteMessage {
                 RemoteCooling(c.optString("name"), c.optInt("cur", 0), c.optInt("max", 0))
             }
             fun d(j: JSONObject?, k: String): Double? =
-                if (j == null || j.isNull(k)) null else j.optDouble(k)
+                if (j == null || j.isNull(k)) null else j.optDouble(k).takeIf { it.isFinite() }
             fun i(j: JSONObject?, k: String): Int? =
-                if (j == null || j.isNull(k)) null else j.optInt(k)
+                d(j, k)?.takeIf { it >= Int.MIN_VALUE && it <= Int.MAX_VALUE && it % 1.0 == 0.0 }?.toInt()
 
             val rb = RemoteBattery(
                 capacity = i(bat, "capacity"),

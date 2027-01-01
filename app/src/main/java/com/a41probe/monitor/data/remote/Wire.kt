@@ -15,6 +15,7 @@ object Wire {
 
     fun writeFrame(out: DataOutputStream, json: String) {
         val bytes = json.toByteArray(Charsets.UTF_8)
+        if (bytes.isEmpty() || bytes.size > MAX_FRAME) throw IOException("bad frame length: " + bytes.size)
         synchronized(out) {
             out.writeInt(bytes.size)
             out.write(bytes)

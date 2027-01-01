@@ -3,6 +3,7 @@ import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
 
 import '../../state/mio_store.dart';
+import '../../ui/mio_haptics.dart';
 import 'theme_preview.dart';
 import 'theme_summary.dart';
 
@@ -58,7 +59,8 @@ class ThemeLivePreview extends StatefulWidget {
   State<ThemeLivePreview> createState() => _ThemeLivePreviewState();
 }
 
-class _ThemeLivePreviewState extends State<ThemeLivePreview> with SingleTickerProviderStateMixin {
+class _ThemeLivePreviewState extends State<ThemeLivePreview>
+    with SingleTickerProviderStateMixin {
   static const _duration = Duration(milliseconds: 300);
 
   late final AnimationController _slide = AnimationController(
@@ -76,24 +78,25 @@ class _ThemeLivePreviewState extends State<ThemeLivePreview> with SingleTickerPr
   String _lastSig = '';
 
   static String _sigOf(MioStore s) => [
-        s.seedColorRaw,
-        s.colorStyle,
-        s.pureBlack,
-        s.floatingBar,
-        s.tabAnimation,
-        s.glassQuality,
-        s.reduceMotion,
-        s.customTextScale,
-        s.textScale,
-        s.themeMode,
-        s.showArtwork,
-        s.artworkSize,
-      ].join('|');
+    s.seedColorRaw,
+    s.colorStyle,
+    s.pureBlack,
+    s.floatingBar,
+    s.tabAnimation,
+    s.glassQuality,
+    s.reduceMotion,
+    s.customTextScale,
+    s.textScale,
+    s.themeMode,
+    s.showArtwork,
+    s.artworkSize,
+  ].join('|');
 
   @override
   void initState() {
     super.initState();
     _lastTabAnim = widget.store.tabAnimation;
+    _liquidGlass = mioGlassQualityOf(widget.store.glassQuality) != null;
     _lastSig = _sigOf(widget.store);
     widget.store.addListener(_onStoreChanged);
   }
@@ -102,6 +105,9 @@ class _ThemeLivePreviewState extends State<ThemeLivePreview> with SingleTickerPr
     final ta = widget.store.tabAnimation;
     final glass = mioGlassQualityOf(widget.store.glassQuality) != null;
     final changed = ta != _lastTabAnim || glass != _liquidGlass;
+    final sig = _sigOf(widget.store);
+    final signatureChanged = sig != _lastSig;
+    _lastSig = sig;
     _lastTabAnim = ta;
     if (glass != _liquidGlass) {
       _liquidGlass = glass;
@@ -110,15 +116,14 @@ class _ThemeLivePreviewState extends State<ThemeLivePreview> with SingleTickerPr
     if (changed) {
       _select((_selected + 1) % MiniScreen.destinationCount);
     } else {
-      final sig = _sigOf(widget.store);
-      if (sig == _lastSig) return;
+      if (!signatureChanged) return;
       setState(() {});
     }
   }
 
   Future<void> _select(int index) async {
     if (!mounted || index == _selected) return;
-    final reduceMotion = widget.store.reduceMotion;
+    final reduceMotion = widget.store.reduceMotion || context.disableAnimations;
     final tabAnimation = widget.store.tabAnimation;
     final fade = tabAnimation == 'fade';
     _slide.duration = reduceMotion
@@ -150,7 +155,9 @@ class _ThemeLivePreviewState extends State<ThemeLivePreview> with SingleTickerPr
     final brightness = Theme.of(context).brightness;
     final colorScheme = mioPreviewSchemeOf(store, brightness);
     final floatingBar = store.floatingBar;
-    final tabAnimation = store.tabAnimation == 'fade' ? TabAnimation.fade : TabAnimation.slide;
+    final tabAnimation = store.tabAnimation == 'fade'
+        ? TabAnimation.fade
+        : TabAnimation.slide;
     final liquidGlass = mioGlassQualityOf(store.glassQuality) != null;
     _liquidGlass = liquidGlass;
 
@@ -182,7 +189,11 @@ class _ThemeLivePreviewState extends State<ThemeLivePreview> with SingleTickerPr
                   previous: _previous,
                   progress: _previous == null ? 1 : _slideCurve.value,
                   tabAnimation: tabAnimation,
-                  onSelect: _select,
+                  onSelect: (index) {
+                    if (index == _selected) return;
+                    MioHaptics.selection();
+                    _select(index);
+                  },
                 ),
               ),
             ),

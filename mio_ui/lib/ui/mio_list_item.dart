@@ -60,26 +60,26 @@ class MioListItem<T> extends StatelessWidget {
     this.minVerticalPadding,
     this.contextMenuEnabled = false,
     this.contextMenuBuilder,
-  })  : _isToggle = false,
-        _value = false,
-        onToggleChanged = null,
-        _isOptions = false,
-        _options = const [],
-        _selectedValue = null,
-        _optionLabel = null,
-        _onOptionChanged = null,
-        _sectionStarts = const {},
-        _isInput = false,
-        _dialogTitle = '',
-        _inputValue = '',
-        _suffixText = null,
-        _hintText = null,
-        _description = null,
-        _onInputChanged = null,
-        _validator = null,
-        _keyboardType = null,
-        _isOpen = false,
-        _openBuilder = null;
+  }) : _isToggle = false,
+       _value = false,
+       onToggleChanged = null,
+       _isOptions = false,
+       _options = const [],
+       _selectedValue = null,
+       _optionLabel = null,
+       _onOptionChanged = null,
+       _sectionStarts = const {},
+       _isInput = false,
+       _dialogTitle = '',
+       _inputValue = '',
+       _suffixText = null,
+       _hintText = null,
+       _description = null,
+       _onInputChanged = null,
+       _validator = null,
+       _keyboardType = null,
+       _isOpen = false,
+       _openBuilder = null;
 
   const MioListItem.toggle({
     super.key,
@@ -91,29 +91,29 @@ class MioListItem<T> extends StatelessWidget {
     this.minVerticalPadding,
     this.contextMenuEnabled = false,
     this.contextMenuBuilder,
-  })  : _isToggle = true,
-        _value = value,
-        onToggleChanged = onChanged,
-        trailing = null,
-        onTap = null,
-        padding = null,
-        _isOptions = false,
-        _options = const [],
-        _selectedValue = null,
-        _optionLabel = null,
-        _onOptionChanged = null,
-        _sectionStarts = const {},
-        _isInput = false,
-        _dialogTitle = '',
-        _inputValue = '',
-        _suffixText = null,
-        _hintText = null,
-        _description = null,
-        _onInputChanged = null,
-        _validator = null,
-        _keyboardType = null,
-        _isOpen = false,
-        _openBuilder = null;
+  }) : _isToggle = true,
+       _value = value,
+       onToggleChanged = onChanged,
+       trailing = null,
+       onTap = null,
+       padding = null,
+       _isOptions = false,
+       _options = const [],
+       _selectedValue = null,
+       _optionLabel = null,
+       _onOptionChanged = null,
+       _sectionStarts = const {},
+       _isInput = false,
+       _dialogTitle = '',
+       _inputValue = '',
+       _suffixText = null,
+       _hintText = null,
+       _description = null,
+       _onInputChanged = null,
+       _validator = null,
+       _keyboardType = null,
+       _isOpen = false,
+       _openBuilder = null;
 
   const MioListItem.options({
     super.key,
@@ -126,31 +126,31 @@ class MioListItem<T> extends StatelessWidget {
     required ValueChanged<T>? onChanged,
     Set<T> sectionStarts = const {},
     this.minVerticalPadding,
-  })  : _isToggle = false,
-        _value = false,
-        onToggleChanged = null,
-        _isOptions = true,
-        _options = options,
-        _selectedValue = value,
-        _optionLabel = textBuilder,
-        _onOptionChanged = onChanged,
-        _sectionStarts = sectionStarts,
-        trailing = null,
-        onTap = null,
-        padding = null,
-        contextMenuEnabled = false,
-        contextMenuBuilder = null,
-        _isInput = false,
-        _dialogTitle = '',
-        _inputValue = '',
-        _suffixText = null,
-        _hintText = null,
-        _description = null,
-        _onInputChanged = null,
-        _validator = null,
-        _keyboardType = null,
-        _isOpen = false,
-        _openBuilder = null;
+  }) : _isToggle = false,
+       _value = false,
+       onToggleChanged = null,
+       _isOptions = true,
+       _options = options,
+       _selectedValue = value,
+       _optionLabel = textBuilder,
+       _onOptionChanged = onChanged,
+       _sectionStarts = sectionStarts,
+       trailing = null,
+       onTap = null,
+       padding = null,
+       contextMenuEnabled = false,
+       contextMenuBuilder = null,
+       _isInput = false,
+       _dialogTitle = '',
+       _inputValue = '',
+       _suffixText = null,
+       _hintText = null,
+       _description = null,
+       _onInputChanged = null,
+       _validator = null,
+       _keyboardType = null,
+       _isOpen = false,
+       _openBuilder = null;
 
   const MioListItem.input({
     super.key,
@@ -166,31 +166,31 @@ class MioListItem<T> extends StatelessWidget {
     FormFieldValidator<String>? validator,
     TextInputType? keyboardType,
     this.minVerticalPadding,
-  })  : _isInput = true,
-        _dialogTitle = dialogTitle,
-        _inputValue = value,
-        _suffixText = suffixText,
-        _hintText = hintText,
-        _description = description,
-        _onInputChanged = onChanged,
-        _validator = validator,
-        _keyboardType = keyboardType,
-        trailing = null,
-        onTap = null,
-        padding = null,
-        contextMenuEnabled = false,
-        contextMenuBuilder = null,
-        _isToggle = false,
-        _value = false,
-        onToggleChanged = null,
-        _isOptions = false,
-        _options = const [],
-        _selectedValue = null,
-        _optionLabel = null,
-        _onOptionChanged = null,
-        _sectionStarts = const {},
-        _isOpen = false,
-        _openBuilder = null;
+  }) : _isInput = true,
+       _dialogTitle = dialogTitle,
+       _inputValue = value,
+       _suffixText = suffixText,
+       _hintText = hintText,
+       _description = description,
+       _onInputChanged = onChanged,
+       _validator = validator,
+       _keyboardType = keyboardType,
+       trailing = null,
+       onTap = null,
+       padding = null,
+       contextMenuEnabled = false,
+       contextMenuBuilder = null,
+       _isToggle = false,
+       _value = false,
+       onToggleChanged = null,
+       _isOptions = false,
+       _options = const [],
+       _selectedValue = null,
+       _optionLabel = null,
+       _onOptionChanged = null,
+       _sectionStarts = const {},
+       _isOpen = false,
+       _openBuilder = null;
 
   const MioListItem.open({
     super.key,
@@ -202,28 +202,28 @@ class MioListItem<T> extends StatelessWidget {
     this.minVerticalPadding,
     this.contextMenuEnabled = false,
     this.contextMenuBuilder,
-  })  : _isOpen = true,
-        _openBuilder = builder,
-        onTap = null,
-        padding = null,
-        _isToggle = false,
-        _value = false,
-        onToggleChanged = null,
-        _isOptions = false,
-        _options = const [],
-        _selectedValue = null,
-        _optionLabel = null,
-        _onOptionChanged = null,
-        _sectionStarts = const {},
-        _isInput = false,
-        _dialogTitle = '',
-        _inputValue = '',
-        _suffixText = null,
-        _hintText = null,
-        _description = null,
-        _onInputChanged = null,
-        _validator = null,
-        _keyboardType = null;
+  }) : _isOpen = true,
+       _openBuilder = builder,
+       onTap = null,
+       padding = null,
+       _isToggle = false,
+       _value = false,
+       onToggleChanged = null,
+       _isOptions = false,
+       _options = const [],
+       _selectedValue = null,
+       _optionLabel = null,
+       _onOptionChanged = null,
+       _sectionStarts = const {},
+       _isInput = false,
+       _dialogTitle = '',
+       _inputValue = '',
+       _suffixText = null,
+       _hintText = null,
+       _description = null,
+       _onInputChanged = null,
+       _validator = null,
+       _keyboardType = null;
 
   static const _chevronInset = 6.0;
 
@@ -242,9 +242,17 @@ class MioListItem<T> extends StatelessWidget {
     Widget? trailing,
     double trailingInset = 0,
   }) {
+    final action = onTap;
+    final VoidCallback? onActivate = action == null
+        ? null
+        : () {
+            MioHaptics.selection();
+            action();
+          };
     final effectiveTrailing = trailing ?? this.trailing;
     final insets = context.listInsets;
-    final pad = padding ??
+    final pad =
+        padding ??
         EdgeInsetsDirectional.only(
           start: insets.leading,
           end: effectiveTrailing == null
@@ -263,7 +271,7 @@ class MioListItem<T> extends StatelessWidget {
           trailing: effectiveTrailing,
           contentPadding: pad,
           minVerticalPadding: minVerticalPadding,
-          onPressed: onTap,
+          onPressed: onActivate,
         ),
       );
     } else {
@@ -276,11 +284,11 @@ class MioListItem<T> extends StatelessWidget {
         padding: pad,
         minVerticalPadding: minVerticalPadding ?? 8,
       );
-      if (onTap != null) {
+      if (onActivate != null) {
         row = PressSurface(
           fill: Colors.transparent,
           shape: AppShape.all(AppCorner.md),
-          onPressed: onTap,
+          onPressed: onActivate,
           child: row,
         );
       }
@@ -337,23 +345,19 @@ class MioListItem<T> extends StatelessWidget {
     }
 
     if (_isToggle) {
-      // Tapping the row goes through the row PressSurface (which already plays
-      // prism_ui's tap feedback); the inner Switch is a bare GestureDetector,
-      // so it gets an explicit lightImpact tick from MioHaptics.
+      void change(bool value) {
+        if (value == _value || onToggleChanged == null) return;
+        MioHaptics.toggle();
+        onToggleChanged!(value);
+      }
+
       return _buildRow(
         context,
         position: position,
-        onTap: onToggleChanged == null
-            ? null
-            : () => onToggleChanged!(!_value),
+        onTap: onToggleChanged == null ? null : () => change(!_value),
         trailing: Switch(
           value: _value,
-          onChanged: onToggleChanged == null
-              ? null
-              : (v) {
-                  MioHaptics.toggle();
-                  onToggleChanged!(v);
-                },
+          onChanged: onToggleChanged == null ? null : change,
         ),
       );
     }
@@ -375,7 +379,12 @@ class MioListItem<T> extends StatelessWidget {
             openMenu = open;
             return _OptionsValueCapsule(
               label: currentLabel,
-              onPressed: onPick == null ? null : open,
+              onPressed: onPick == null
+                  ? null
+                  : () {
+                      MioHaptics.selection();
+                      open();
+                    },
             );
           },
           popupBuilder: (_) => PopupMenu(
@@ -387,10 +396,12 @@ class MioListItem<T> extends StatelessWidget {
                   section: _sectionStarts.contains(option)
                       ? const PopupMenuSection()
                       : null,
-                  onPressed: () {
-                    MioHaptics.selection();
-                    onPick!(option);
-                  },
+                  onPressed: onPick == null || option == selected
+                      ? null
+                      : () {
+                          MioHaptics.selection();
+                          onPick(option);
+                        },
                 ),
             ],
           ),
@@ -399,12 +410,15 @@ class MioListItem<T> extends StatelessWidget {
     }
 
     if (_isInput) {
-      return _buildRow(
-        context,
-        position: position,
-        trailing: chevronTrailing,
-        trailingInset: _chevronInset,
-        onTap: () async {
+      return _InputActionGate(
+        builder: (onOpen) => _buildRow(
+          context,
+          position: position,
+          trailing: chevronTrailing,
+          trailingInset: _chevronInset,
+          onTap: onOpen,
+        ),
+        onOpen: () async {
           final navContext = Navigator.of(context, rootNavigator: true).context;
           final value = await showFloatingDialog<String>(
             context: navContext,
@@ -419,7 +433,9 @@ class MioListItem<T> extends StatelessWidget {
               selectAll: true,
             ),
           );
-          if (value != null) _onInputChanged?.call(value);
+          if (context.mounted && value != null && value != _inputValue) {
+            _onInputChanged?.call(value);
+          }
         },
       );
     }
@@ -431,6 +447,33 @@ class MioListItem<T> extends StatelessWidget {
       onTap: onTap,
     );
   }
+}
+
+class _InputActionGate extends StatefulWidget {
+  const _InputActionGate({required this.builder, required this.onOpen});
+
+  final Widget Function(VoidCallback? onOpen) builder;
+  final Future<void> Function() onOpen;
+
+  @override
+  State<_InputActionGate> createState() => _InputActionGateState();
+}
+
+class _InputActionGateState extends State<_InputActionGate> {
+  bool _opening = false;
+
+  Future<void> _open() async {
+    if (_opening) return;
+    setState(() => _opening = true);
+    try {
+      await widget.onOpen();
+    } finally {
+      if (mounted) setState(() => _opening = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(_opening ? null : _open);
 }
 
 class _OptionsValueCapsule extends StatelessWidget {
@@ -456,7 +499,11 @@ class _OptionsValueCapsule extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 4),
-          GlyphIcon(Glyphs.chevronDown, size: 16, color: scheme.onSurfaceVariant),
+          GlyphIcon(
+            Glyphs.chevronDown,
+            size: 16,
+            color: scheme.onSurfaceVariant,
+          ),
         ],
       ),
     );

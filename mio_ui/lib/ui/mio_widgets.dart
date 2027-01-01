@@ -9,6 +9,7 @@ import '../bridge/mio_bridge.dart';
 import '../state/mio_store.dart';
 import 'icons/app_glyphs.dart';
 import 'mio_haptics.dart';
+import 'mio_ambient_background.dart';
 
 /// Fixed-height wrapper around original prism_ui LineChart.
 ///
@@ -42,13 +43,42 @@ String fmtNum(double? v, [int digits = 1, String fallback = '—']) {
   return v.toStringAsFixed(digits);
 }
 
+/// A complete history snapshot is not an appended telemetry sample. Changing
+/// its stable signature resets prism_ui's series; unchanged snapshots retain
+/// their painter even while the live frame revision advances.
+class MioSnapshotChart extends StatelessWidget {
+  const MioSnapshotChart({
+    super.key,
+    required this.values,
+    required this.signature,
+    required this.color,
+  });
+
+  final List<double> values;
+  final String signature;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    height: 110,
+    width: double.infinity,
+    child: LineChart(
+      key: ValueKey<String>(signature),
+      values: values,
+      revision: 0,
+      capacity: math.max(2, values.length),
+      minScale: 100,
+      color: color,
+    ),
+  );
+}
+
 Color tempColorOf(BuildContext context, double? t) {
   final scheme = context.colorScheme;
   if (t == null) return scheme.onSurfaceVariant;
   if (t >= 85) return scheme.error;
   if (t >= 65) return scheme.tertiary;
-  if (t >= 50) return scheme.primary;
-  return scheme.secondary;
+  return scheme.onSurfaceVariant;
 }
 
 Color batteryColorOf(BuildContext context, double? soc) {
@@ -56,7 +86,7 @@ Color batteryColorOf(BuildContext context, double? soc) {
   if (soc == null) return scheme.onSurfaceVariant;
   if (soc <= 15) return scheme.error;
   if (soc <= 30) return scheme.tertiary;
-  return scheme.primary;
+  return scheme.onSurfaceVariant;
 }
 
 /// Standard prism_ui page scaffold (ScaffoldBar + floating AppBar + TonalButton
@@ -108,7 +138,8 @@ class _MioPageScaffoldState extends State<MioPageScaffold> {
   @override
   Widget build(BuildContext context) {
     final isCompact = context.isInCompactSheet;
-    final hasLeading = widget.leading != null ||
+    final hasLeading =
+        widget.leading != null ||
         (widget.showLeading &&
             (isCompact ||
                 ModalRoute.of(context)?.impliesAppBarDismissal == true));
@@ -135,26 +166,12 @@ class _MioPageScaffoldState extends State<MioPageScaffold> {
       );
     }
 
-    if (widget.useShellTopBar) {
-      return SafeArea(
-        top: false,
-        bottom: false,
-        child: ListView(
-          controller: _controller,
-          padding: context.listInsets.page(
-            top: context.contentTopPadding,
-            bottom: widget.bottom + context.bottomInset,
-          ),
-          children: [
+    final children = widget.useShellTopBar
+        ? <Widget>[
             for (final child in widget.children)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: child,
-              ),
-          ],
-        ),
-      );
-    }
+              Padding(padding: const EdgeInsets.only(bottom: 12), child: child),
+          ]
+        : widget.children;
 
     final body = SafeArea(
       top: false,
@@ -166,15 +183,20 @@ class _MioPageScaffoldState extends State<MioPageScaffold> {
                 top: context.contentTopPadding,
                 bottom: widget.bottom + context.bottomInset,
               ),
-              semanticChildCount: widget.children.length,
+              semanticChildCount: children.length,
               onRefresh: () async {
                 await widget.onRefresh!();
-                MioHaptics.success();
+                if (!mounted) return;
+                if (widget.store.bridgeError == null) {
+                  MioHaptics.success();
+                } else {
+                  MioHaptics.warning();
+                }
               },
               onArmed: MioHaptics.refresh,
               refreshing: widget.store.refreshing,
               label: '下拉刷新',
-              refreshingLabel: '正在刷新硬件数据…',
+              refreshingLabel: '正在刷新…',
               glyph: AppGlyphs.refresh,
               sliver: SliverMainAxisGroup(
                 slivers: <Widget>[
@@ -182,7 +204,7 @@ class _MioPageScaffoldState extends State<MioPageScaffold> {
                     SliverToBoxAdapter(child: widget.banner!),
                   SliverList(
                     delegate: SliverChildListDelegate(
-                      widget.children,
+                      children,
                       addAutomaticKeepAlives: true,
                     ),
                   ),
@@ -193,13 +215,14 @@ class _MioPageScaffoldState extends State<MioPageScaffold> {
               banner: widget.banner,
               controller: _controller,
               bottom: widget.bottom,
-              children: widget.children,
+              children: children,
             ),
     );
 
     if (widget.useShellTopBar) return body;
 
-    return PrismScaffold(
+    final scaffold = PrismScaffold(
+      backgroundColor: isCompact ? null : Colors.transparent,
       bar: ScaffoldBar(
         isCompact: false,
         listenable: widget.store,
@@ -216,12 +239,17 @@ class _MioPageScaffoldState extends State<MioPageScaffold> {
             leading: resolvedLeading,
             titleSpacing: resolvedLeading == null ? null : 0,
             title: Text(widget.title),
-            actions: [for (final d in widget.actions) AppBarActionButton(data: d)],
+            actions: [
+              for (final d in widget.actions) AppBarActionButton(data: d),
+            ],
           ),
         ),
       ),
       body: body,
     );
+    return isCompact
+        ? scaffold
+        : MioAmbientBackground(store: widget.store, child: scaffold);
   }
 }
 
@@ -245,7 +273,10 @@ Widget mioAnimatedSection({
     items: <Widget>[
       for (var i = 0; i < items.length; i++)
         items[i].key == null
-            ? KeyedSubtree(key: ValueKey<String>('mio_slot_$i'), child: items[i])
+            ? KeyedSubtree(
+                key: ValueKey<String>('mio_slot_$i'),
+                child: items[i],
+              )
             : items[i],
     ],
   );
@@ -261,6 +292,7 @@ List<Widget> cardColumn(Iterable<Widget> cards, {double gap = 12}) {
   }
   return out;
 }
+
 /// prism_ui [Card] standing on an original [LiquidGlass] pane.
 ///
 /// Keeps everything the original Card does on top of the glass: PressSurface
@@ -315,10 +347,18 @@ class _MioGlassCardState extends State<MioGlassCard> {
     super.dispose();
   }
 
-  // Regular glass as FlClash's own glass buttons use it, tuned shallower at
-  // the rim so a card's padding-sized corners stay sharp behind text.
-  static LiquidGlassStyle _cardStyle(ColorScheme scheme) =>
-      LiquidGlassStyle.regular(scheme).copyWith(refraction: 34, bevel: 16);
+  // Keep FlClash's optical finish, with a lighter tint for a large reading
+  // surface. The regular button tint hides too much of the artwork at this size.
+  static LiquidGlassStyle _cardStyle(ColorScheme scheme) {
+    final regular = LiquidGlassStyle.regular(scheme);
+    return regular.copyWith(
+      tint: regular.tint.withValues(
+        alpha: scheme.brightness == Brightness.dark ? 0.32 : 0.24,
+      ),
+      refraction: 34,
+      bevel: 16,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -326,6 +366,7 @@ class _MioGlassCardState extends State<MioGlassCard> {
     final glass = LiquidGlassScope.of(context);
     final card = Card(
       onPressed: widget.onPressed,
+      inert: widget.onPressed == null,
       statesController: _states,
       radius: widget.radius,
       padding: widget.padding,
@@ -387,7 +428,8 @@ class SectionCard extends StatelessWidget {
                       Expanded(
                         child: Text(
                           title ?? '',
-                          style: AppTextStyle.headline.of(context, emphasized: true)
+                          style: AppTextStyle.headline
+                              .of(context, emphasized: true)
                               .copyWith(color: scheme.onSurface),
                         ),
                       ),
@@ -399,7 +441,8 @@ class SectionCard extends StatelessWidget {
                       padding: EdgeInsets.only(top: title != null ? 2 : 0),
                       child: Text(
                         subtitle!,
-                        style: AppTextStyle.caption1.of(context)
+                        style: AppTextStyle.caption1
+                            .of(context)
                             .copyWith(color: scheme.onSurfaceVariant),
                       ),
                     ),
@@ -449,7 +492,7 @@ class HeroMetricCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = context.colorScheme;
-    final color = accent ?? scheme.primary;
+    final color = accent ?? scheme.onSurfaceVariant;
     Widget card = MioGlassCard(
       onPressed: onPressed,
       padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
@@ -520,14 +563,8 @@ class HeroMetricCard extends StatelessWidget {
                   .copyWith(color: scheme.onSurfaceVariant),
             ),
           ],
-          if (chart != null) ...[
-            const SizedBox(height: 14),
-            chart!,
-          ],
-          if (footer != null) ...[
-            const SizedBox(height: 12),
-            footer!,
-          ],
+          if (chart != null) ...[const SizedBox(height: 14), chart!],
+          if (footer != null) ...[const SizedBox(height: 12), footer!],
         ],
       ),
     );
@@ -564,7 +601,7 @@ class MiniStatCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = context.colorScheme;
-    final color = accent ?? scheme.primary;
+    final color = accent ?? scheme.onSurfaceVariant;
     return MioGlassCard(
       onPressed: onPressed,
       padding: const EdgeInsets.fromLTRB(14, 13, 14, 13),
@@ -721,10 +758,7 @@ class ChartCard extends StatelessWidget {
                   .copyWith(color: scheme.onSurfaceVariant),
             ),
           ],
-          if (footer != null) ...[
-            const SizedBox(height: 10),
-            footer!,
-          ],
+          if (footer != null) ...[const SizedBox(height: 10), footer!],
         ],
       ),
     );
@@ -734,12 +768,12 @@ class ChartCard extends StatelessWidget {
 /// Pair of mini cards with equal heights and horizontal margins matching list rows.
 Widget miniRow(Widget a, Widget b) {
   return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Expanded(child: a),
-        const SizedBox(width: 10),
-        Expanded(child: b),
-      ],
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Expanded(child: a),
+      const SizedBox(width: 10),
+      Expanded(child: b),
+    ],
   );
 }
 
@@ -773,11 +807,7 @@ Widget plainRow({
 
 /// Subtle status capsule using TonalChip.
 Widget statusPill(BuildContext context, String text, Color color) {
-  return TonalChip(
-    label: text,
-    color: color.opacity15,
-    foregroundColor: color,
-  );
+  return TonalChip(label: text, color: color.opacity15, foregroundColor: color);
 }
 
 /// Character artwork accent (disabled by prefs.showArtwork).
@@ -831,13 +861,15 @@ class PageTitleHeader extends StatelessWidget {
               children: [
                 Text(
                   title,
-                  style: AppTextStyle.pageTitle.of(context, emphasized: true)
+                  style: AppTextStyle.pageTitle
+                      .of(context, emphasized: true)
                       .copyWith(color: scheme.onSurface),
                 ),
                 const SizedBox(height: 3),
                 Text(
                   subtitle,
-                  style: AppTextStyle.footnote.of(context)
+                  style: AppTextStyle.footnote
+                      .of(context)
                       .copyWith(color: scheme.onSurfaceVariant),
                 ),
               ],
@@ -880,7 +912,8 @@ class MetricCell extends StatelessWidget {
           label,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: AppTextStyle.footnote.of(context, emphasized: true)
+          style: AppTextStyle.footnote
+              .of(context, emphasized: true)
               .copyWith(color: scheme.onSurfaceVariant),
         ),
         const SizedBox(height: 4),
@@ -903,7 +936,8 @@ class MetricCell extends StatelessWidget {
               const SizedBox(width: 3),
               Text(
                 unit!,
-                style: AppTextStyle.subheadline.of(context)
+                style: AppTextStyle.subheadline
+                    .of(context)
                     .copyWith(color: scheme.onSurfaceVariant),
               ),
             ],
@@ -915,7 +949,8 @@ class MetricCell extends StatelessWidget {
             sub!,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: AppTextStyle.caption1.of(context)
+            style: AppTextStyle.caption1
+                .of(context)
                 .copyWith(color: scheme.onSurfaceVariant),
           ),
         ],
@@ -955,7 +990,8 @@ class BarRow extends StatelessWidget {
               name,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: AppTextStyle.caption1.of(context)
+              style: AppTextStyle.caption1
+                  .of(context)
                   .copyWith(color: scheme.onSurface),
             ),
           ),
@@ -970,7 +1006,9 @@ class BarRow extends StatelessWidget {
                 child: FractionallySizedBox(
                   widthFactor: f <= 0 ? 0 : f.clamp(0.02, 1.0),
                   child: AnimatedContainer(
-                    duration: context.motionDuration(const Duration(milliseconds: 260)),
+                    duration: context.motionDuration(
+                      const Duration(milliseconds: 260),
+                    ),
                     curve: Curves.easeOut,
                     color: color,
                   ),
@@ -981,7 +1019,8 @@ class BarRow extends StatelessWidget {
           const SizedBox(width: 10),
           Text(
             value,
-            style: AppTextStyle.caption1.of(context, emphasized: true)
+            style: AppTextStyle.caption1
+                .of(context, emphasized: true)
                 .toTabular
                 .copyWith(color: scheme.onSurface),
           ),
@@ -1016,7 +1055,8 @@ class InfoRow extends StatelessWidget {
         children: [
           Text(
             label,
-            style: AppTextStyle.subheadline.of(context)
+            style: AppTextStyle.subheadline
+                .of(context)
                 .copyWith(color: scheme.onSurfaceVariant),
           ),
           const SizedBox(width: 12),
@@ -1024,7 +1064,8 @@ class InfoRow extends StatelessWidget {
             child: Text(
               unit != null && unit!.isNotEmpty ? '$value $unit' : value,
               textAlign: TextAlign.right,
-              style: AppTextStyle.subheadline.of(context, emphasized: true)
+              style: AppTextStyle.subheadline
+                  .of(context, emphasized: true)
                   .toTabular
                   .copyWith(color: color ?? scheme.onSurface),
             ),
@@ -1041,26 +1082,36 @@ Widget mioChoiceTrailing(BuildContext context, [String text = '进入']) {
   return Row(
     mainAxisSize: MainAxisSize.min,
     children: [
-      if (text.isNotEmpty)
-        Text(text, style: context.listValueStyle),
+      if (text.isNotEmpty) Text(text, style: context.listValueStyle),
       const SizedBox(width: 2),
-      GlyphIcon(AppGlyphs.chevronForward, size: 14, color: scheme.onSurfaceVariant),
+      GlyphIcon(
+        AppGlyphs.chevronForward,
+        size: 14,
+        color: scheme.onSurfaceVariant,
+      ),
     ],
   );
 }
 
-/// Semantic temperature color: >=42°C red, >=36°C orange, else green.
+/// Keep normal readings neutral; reserve color for elevated temperatures.
 Color mioTempColor(BuildContext context, double? t) {
   if (t == null || !t.isFinite) return context.colorScheme.onSurfaceVariant;
   if (t >= 42) return const Color(0xFFE5484D);
   if (t >= 36) return const Color(0xFFE8930C);
-  return const Color(0xFF18A957);
+  return context.colorScheme.onSurfaceVariant;
 }
 
 /// Cluster role color shared by core bars, multi-line chart and legend.
-Color mioRoleColor(BuildContext context, String? role, {int fallbackIndex = 0}) {
+Color mioRoleColor(
+  BuildContext context,
+  String? role, {
+  int fallbackIndex = 0,
+}) {
   final r = (role ?? '').toUpperCase();
-  if (r.contains('PRIME') || r.contains('TERIARY') || r.contains('TERTIARY') || r == '2') {
+  if (r.contains('PRIME') ||
+      r.contains('TERIARY') ||
+      r.contains('TERTIARY') ||
+      r == '2') {
     return const Color(0xFF8B5CF6);
   }
   if (r.contains('PERF') || r.contains('PRIMARY') || r == '1') {
@@ -1082,7 +1133,7 @@ Color mioRoleColor(BuildContext context, String? role, {int fallbackIndex = 0}) 
 }
 
 String mioThermalStatusText(dynamic raw) {
-  switch (asInt(raw) ?? 0) {
+  switch (asInt(raw)) {
     case 0:
       return '正常';
     case 1:
@@ -1092,11 +1143,13 @@ String mioThermalStatusText(dynamic raw) {
     case 3:
       return '重度';
     case 4:
-      return '紧急';
+      return '临界';
     case 5:
-      return '关机级';
+      return '紧急';
+    case 6:
+      return '关机保护';
     default:
-      return '正常';
+      return '未提供';
   }
 }
 
@@ -1107,7 +1160,8 @@ String mioCoolingZh(String raw) {
   if (raw.contains('modem')) return '基带限流';
   if (raw.contains('camera')) return '相机温控';
   if (raw.contains('charger') || raw.contains('bcl')) return '充电电流限制';
-  if (raw.contains('thermal')) return raw.replaceAll('thermal-', '').replaceAll('-', ' ');
+  if (raw.contains('thermal'))
+    return raw.replaceAll('thermal-', '').replaceAll('-', ' ');
   return raw;
 }
 
@@ -1117,20 +1171,42 @@ String mioZoneNameZh(String raw) {
   final n = raw.trim();
   final lower = n.toLowerCase();
   const pairs = <List<String>>[
-    <String>['cpuss', 'CPU'], <String>['cpu', 'CPU'],
-    <String>['gpuss', 'GPU'], <String>['gpu', 'GPU'],
-    <String>['nsphvx', 'NPU'], <String>['nsphmx', 'NPU'], <String>['nsp', 'NPU'],
-    <String>['ddr', '内存'], <String>['video', '多媒体'], <String>['aoss', '应用子系统'],
-    <String>['mdmss', '基带'], <String>['modem', '基带'], <String>['camera', '相机'],
-    <String>['quiet', '静默温区'], <String>['tz_game_shell', '游戏外壳'],
-    <String>['tz_shell', '外壳'], <String>['skin', '外壳'], <String>['sub_board', '副板'],
-    <String>['usb', '充电口'], <String>['tof', 'ToF 相机'], <String>['wlan', 'Wi-Fi'],
-    <String>['ltepa', '4G 射频'], <String>['nrpa', '5G 射频'], <String>['pa', '射频'],
-    <String>['mmw', '毫米波'], <String>['sdr', '软件无线电'], <String>['bq_bms', '电量计'],
-    <String>['fg_', '电量计'], <String>['chg_ic', '充电 IC'], <String>['bat_btb', '电池 BTB'],
-    <String>['battery', '电池'], <String>['wireless', '无线充电'],
-    <String>['vir_tbatwls', '无线充电电池'], <String>['vir_tbat', '虚拟电池'],
-    <String>['vir_amb', '虚拟环境'], <String>['pm', '电源芯片'],
+    <String>['cpuss', 'CPU'],
+    <String>['cpu', 'CPU'],
+    <String>['gpuss', 'GPU'],
+    <String>['gpu', 'GPU'],
+    <String>['nsphvx', 'NPU'],
+    <String>['nsphmx', 'NPU'],
+    <String>['nsp', 'NPU'],
+    <String>['ddr', '内存'],
+    <String>['video', '多媒体'],
+    <String>['aoss', '应用子系统'],
+    <String>['mdmss', '基带'],
+    <String>['modem', '基带'],
+    <String>['camera', '相机'],
+    <String>['quiet', '静默温区'],
+    <String>['tz_game_shell', '游戏外壳'],
+    <String>['tz_shell', '外壳'],
+    <String>['skin', '外壳'],
+    <String>['sub_board', '副板'],
+    <String>['usb', '充电口'],
+    <String>['tof', 'ToF 相机'],
+    <String>['wlan', 'Wi-Fi'],
+    <String>['ltepa', '4G 射频'],
+    <String>['nrpa', '5G 射频'],
+    <String>['pa', '射频'],
+    <String>['mmw', '毫米波'],
+    <String>['sdr', '软件无线电'],
+    <String>['bq_bms', '电量计'],
+    <String>['fg_', '电量计'],
+    <String>['chg_ic', '充电 IC'],
+    <String>['bat_btb', '电池 BTB'],
+    <String>['battery', '电池'],
+    <String>['wireless', '无线充电'],
+    <String>['vir_tbatwls', '无线充电电池'],
+    <String>['vir_tbat', '虚拟电池'],
+    <String>['vir_amb', '虚拟环境'],
+    <String>['pm', '电源芯片'],
   ];
   String? zh;
   var rest = '';
@@ -1145,7 +1221,10 @@ String mioZoneNameZh(String raw) {
   final suffix = rest
       .replaceFirst('-', ' ')
       .replaceAll('_', ' ')
-      .replaceAll(RegExp(r'(therm|temperature|sensor|ntc|tz|temp)', caseSensitive: false), '')
+      .replaceAll(
+        RegExp(r'(therm|temperature|sensor|ntc|tz|temp)', caseSensitive: false),
+        '',
+      )
       .trim();
   return suffix.isEmpty ? zh : '$zh $suffix';
 }
@@ -1163,9 +1242,31 @@ String mioZoneGroupOf(String name) {
     return 'NPU / 内存 / 多媒体';
   }
   const board = <String>[
-    'pa', 'ltepa', 'nrpa', 'pm', 'battery', 'skin', 'usb', 'tof', 'wlan',
-    'quiet', 'chg', 'bat_btb', 'tz_shell', 'wireless', 'bq_bms', 'sub_board',
-    '电池', '外壳', '充电', '射频', '电源', '基带', '相机', '副板', '电量计',
+    'pa',
+    'ltepa',
+    'nrpa',
+    'pm',
+    'battery',
+    'skin',
+    'usb',
+    'tof',
+    'wlan',
+    'quiet',
+    'chg',
+    'bat_btb',
+    'tz_shell',
+    'wireless',
+    'bq_bms',
+    'sub_board',
+    '电池',
+    '外壳',
+    '充电',
+    '射频',
+    '电源',
+    '基带',
+    '相机',
+    '副板',
+    '电量计',
   ];
   if (board.any(n.contains)) return '射频 / 充电 / 外壳';
   return '其他';
@@ -1190,9 +1291,7 @@ class MultiLineChart extends StatelessWidget {
     return SizedBox(
       width: double.infinity,
       height: height,
-      child: CustomPaint(
-        painter: _MultiLinePainter(series, colors, grid),
-      ),
+      child: CustomPaint(painter: _MultiLinePainter(series, colors, grid)),
     );
   }
 }
@@ -1234,7 +1333,10 @@ class _MultiLinePainter extends CustomPainter {
       for (var i = 0; i < len; i++) {
         final x = size.width * i / (60 - 1).clamp(1, 10000);
         final xx = len == 60 ? x : (size.width * i / (len - 1));
-        final y = size.height - (s[i].clamp(0.0, maxV) / maxV) * (size.height - 2) - 1;
+        final y =
+            size.height -
+            (s[i].clamp(0.0, maxV) / maxV) * (size.height - 2) -
+            1;
         if (i == 0) {
           path.moveTo(xx, y);
         } else {
@@ -1281,13 +1383,15 @@ class GaugeRing extends StatelessWidget {
             children: [
               Text(
                 centerText,
-                style: AppTextStyle.title2.of(context, emphasized: true)
+                style: AppTextStyle.title2
+                    .of(context, emphasized: true)
                     .toTabular
                     .copyWith(color: color),
               ),
               Text(
                 unit,
-                style: AppTextStyle.caption2.of(context)
+                style: AppTextStyle.caption2
+                    .of(context)
                     .copyWith(color: context.colorScheme.onSurfaceVariant),
               ),
             ],
@@ -1341,11 +1445,7 @@ class _RingPainter extends CustomPainter {
 
 /// Small tinted tag badge (e.g. R / S / 免提权 / 正常).
 class TagBadge extends StatelessWidget {
-  const TagBadge({
-    super.key,
-    required this.label,
-    required this.color,
-  });
+  const TagBadge({super.key, required this.label, required this.color});
 
   final String label;
   final Color color;
@@ -1358,7 +1458,8 @@ class TagBadge extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
         child: Text(
           label,
-          style: AppTextStyle.caption2.of(context, emphasized: true)
+          style: AppTextStyle.caption2
+              .of(context, emphasized: true)
               .copyWith(color: color),
         ),
       ),
@@ -1397,17 +1498,21 @@ class CardHeadRow extends StatelessWidget {
               title,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: AppTextStyle.headline.of(context, emphasized: true)
+              style: AppTextStyle.headline
+                  .of(context, emphasized: true)
                   .copyWith(color: scheme.onSurface),
             ),
           ),
           if (badge != null && badge!.isNotEmpty) ...[
-            TagBadge(label: badge!, color: badgeColor ?? scheme.primary),
+            TagBadge(
+              label: badge!,
+              color: badgeColor ?? scheme.onSurfaceVariant,
+            ),
             const SizedBox(width: 8),
           ],
           if (actionLabel != null)
             PressSurface(
-              fill: scheme.primary.opacity10,
+              fill: Colors.transparent,
               shape: AppShape.all(12),
               onPressed: onAction,
               child: Padding(
@@ -1417,10 +1522,15 @@ class CardHeadRow extends StatelessWidget {
                   children: [
                     Text(
                       actionLabel!,
-                      style: AppTextStyle.caption1.of(context, emphasized: true)
-                          .copyWith(color: scheme.primary),
+                      style: AppTextStyle.caption1
+                          .of(context, emphasized: true)
+                          .copyWith(color: scheme.onSurfaceVariant),
                     ),
-                    GlyphIcon(AppGlyphs.chevronForward, size: 12, color: scheme.primary),
+                    GlyphIcon(
+                      AppGlyphs.chevronForward,
+                      size: 12,
+                      color: scheme.onSurfaceVariant,
+                    ),
                   ],
                 ),
               ),
@@ -1431,7 +1541,8 @@ class CardHeadRow extends StatelessWidget {
                 note!,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: AppTextStyle.caption1.of(context)
+                style: AppTextStyle.caption1
+                    .of(context)
                     .copyWith(color: scheme.onSurfaceVariant),
               ),
             ),
@@ -1443,11 +1554,7 @@ class CardHeadRow extends StatelessWidget {
 
 /// Expand/collapse driven by prism_ui's UIKit [UnfoldMotion] spring (zero custom curves).
 class MioUnfold extends StatefulWidget {
-  const MioUnfold({
-    super.key,
-    required this.open,
-    required this.child,
-  });
+  const MioUnfold({super.key, required this.open, required this.child});
 
   final bool open;
   final Widget child;
@@ -1502,14 +1609,18 @@ class _MioUnfoldState extends State<MioUnfold>
         if (!show) return const SizedBox.shrink();
         if (_motion.status != AnimationStatus.forward &&
             _motion.status != AnimationStatus.reverse &&
-            _motion.value < 0.01 && !widget.open) {
+            _motion.value < 0.01 &&
+            !widget.open) {
           return const SizedBox.shrink();
         }
         return SizeTransition(
           sizeFactor: _motion,
           alignment: Alignment.topCenter,
           child: FadeTransition(
-            opacity: CurvedAnimation(parent: _motion, curve: const Interval(0.35, 1.0)),
+            opacity: CurvedAnimation(
+              parent: _motion,
+              curve: const Interval(0.35, 1.0),
+            ),
             child: widget.child,
           ),
         );

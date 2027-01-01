@@ -5,11 +5,13 @@ import com.a41probe.monitor.data.remote.RemoteDeviceInfo
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 /** 一个已连接的监控端。 */
 data class MonitorClient(
     val host: String,
     val connectedAt: Long,
+    val id: Long = 0,
 )
 
 /**
@@ -45,11 +47,11 @@ object AgentState {
     fun setPriv(p: PrivLevel) { _priv.value = p }
 
     fun addClient(c: MonitorClient) {
-        _clients.value = (_clients.value.filterNot { it.host == c.host }) + c
+        _clients.update { list -> list.filterNot { it.id == c.id } + c }
     }
 
-    fun removeClient(host: String) {
-        _clients.value = _clients.value.filterNot { it.host == host }
+    fun removeClient(id: Long) {
+        _clients.update { list -> list.filterNot { it.id == id } }
     }
 
     fun clearClients() { _clients.value = emptyList() }

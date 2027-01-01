@@ -5,6 +5,7 @@ import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
 import com.a41probe.monitor.data.MioBridge
+import com.a41probe.monitor.haptics.MioHapticChannel
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 
@@ -17,6 +18,7 @@ import io.flutter.embedding.engine.FlutterEngine
  */
 class MainActivity : FlutterActivity() {
     private var bridge: MioBridge? = null
+    private var haptics: MioHapticChannel? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         CrashCatcher.install(this)
@@ -36,14 +38,19 @@ class MainActivity : FlutterActivity() {
         val b = MioBridge(this)
         bridge = b
         b.attach(flutterEngine.dartExecutor.binaryMessenger)
+        haptics = MioHapticChannel(this).also {
+            it.attach(flutterEngine.dartExecutor.binaryMessenger)
+        }
     }
 
     override fun onResume() {
         super.onResume()
+        haptics?.onForeground()
         bridge?.onForeground()
     }
 
     override fun onPause() {
+        haptics?.onBackground()
         bridge?.onBackground()
         super.onPause()
     }
@@ -53,7 +60,15 @@ class MainActivity : FlutterActivity() {
         bridge?.onNewIntentForBridge()
     }
 
+    @Deprecated("Legacy activity result required by the FlutterActivity host")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        bridge?.onActivityResult(requestCode, resultCode, data)
+    }
+
     override fun onDestroy() {
+        haptics?.dispose()
+        haptics = null
         bridge?.dispose()
         bridge = null
         super.onDestroy()

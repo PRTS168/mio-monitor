@@ -15,6 +15,12 @@ object AppPreferences {
 
     @Volatile private var cache: MutableMap<String, Any?>? = null
 
+    private fun backgroundGlow(value: Any?): String = when (value) {
+        "off" -> "off"
+        "rich" -> "rich"
+        else -> "soft"
+    }
+
     @Synchronized
     fun init(ctx: Context) {
         load(ctx.applicationContext)
@@ -36,6 +42,8 @@ object AppPreferences {
         m["themeMode"] = sp.getString("themeMode", "system") ?: "system"
         m["seedColor"] = sp.getInt("seedColor", 0xFF2B6CB0.toInt())
         m["colorStyle"] = sp.getString("colorStyle", "soft") ?: "soft"
+        m["backgroundGlow"] = backgroundGlow(sp.all["backgroundGlow"])
+        m["backgroundFlow"] = sp.all["backgroundFlow"] as? Boolean ?: false
         m["pureBlack"] = sp.getBoolean("pureBlack", false)
         m["glassQuality"] = sp.getString("glassQuality", defaultGlass).let { if (it == "off" || it == null) "ultra" else it }
         m["floatingBar"] = sp.getBoolean("floatingBar", true)
@@ -67,6 +75,18 @@ object AppPreferences {
             editor.putInt(key, value.toInt())
             editor.apply()
             m[key] = value.toInt()
+            return LinkedHashMap(m)
+        }
+        if (key == "backgroundGlow" && value != null) {
+            val glow = backgroundGlow(value)
+            editor.putString(key, glow).apply()
+            m[key] = glow
+            return LinkedHashMap(m)
+        }
+        if (key == "backgroundFlow" && value != null) {
+            val flow = value as? Boolean ?: false
+            editor.putBoolean(key, flow).apply()
+            m[key] = flow
             return LinkedHashMap(m)
         }
         when (value) {
@@ -103,6 +123,8 @@ object AppPreferences {
             "themeMode" -> "system"
             "seedColor" -> 0xFF2B6CB0.toInt()
             "colorStyle" -> "soft"
+            "backgroundGlow" -> "soft"
+            "backgroundFlow" -> false
             "pureBlack" -> false
             "glassQuality" -> "ultra"
             "floatingBar" -> true

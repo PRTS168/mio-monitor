@@ -4,6 +4,7 @@ import 'package:prism_ui/icons/glyph_icon.dart';
 
 import '../bridge/mio_bridge.dart';
 import '../state/mio_store.dart';
+import '../ui/mio_store_builder.dart';
 import '../ui/icons/app_glyphs.dart';
 import '../ui/mio_list_item.dart';
 import '../ui/mio_overlays.dart';
@@ -27,7 +28,9 @@ class _AgentPageState extends State<AgentPage> {
     if (_busy) return;
     setState(() => _busy = true);
     try {
-      final msg = running ? await widget.store.stopAgent() : await widget.store.startAgent();
+      final msg = running
+          ? await widget.store.stopAgent()
+          : await widget.store.startAgent();
       showMioBanner(msg);
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -35,12 +38,18 @@ class _AgentPageState extends State<AgentPage> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      MioStoreBuilder(store: widget.store, builder: _buildBody);
+
+  Widget _buildBody(BuildContext context) {
     final store = widget.store;
     final scheme = context.colorScheme;
     final agent = store.agent;
     final clients = asList(agent['clients']);
-    final running = agent['running'] == true || agent['running'] == 'true' || agent['state'] == 'RUNNING';
+    final running =
+        agent['running'] == true ||
+        agent['running'] == 'true' ||
+        agent['state'] == 'RUNNING';
     final port = asInt(agent['port']) ?? 45810;
 
     return MioPageScaffold(
@@ -49,33 +58,28 @@ class _AgentPageState extends State<AgentPage> {
       children: [
         SectionCard(
           title: '服务状态',
+          subtitle: '开启后网络可达的设备可无需配对读取设备名称与遥测，数据未加密，请仅在可信局域网使用',
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Row(
                 children: [
-                  Container(
-                    width: 10,
-                    height: 10,
-                    decoration: BoxDecoration(
-                      color: running ? const Color(0xFF18A957) : scheme.onSurfaceVariant,
-                      shape: BoxShape.circle,
-                    ),
-                  ),
-                  const SizedBox(width: 10),
                   Expanded(
                     child: Text(
                       running ? '被监控服务运行中' : '被监控服务未运行',
-                      style: AppTextStyle.headline.of(context, emphasized: true).copyWith(color: scheme.onSurface),
+                      style: AppTextStyle.headline
+                          .of(context, emphasized: true)
+                          .copyWith(color: scheme.onSurface),
                     ),
                   ),
-                  TagBadge(label: running ? 'ONLINE' : 'OFF', color: running ? const Color(0xFF18A957) : scheme.onSurfaceVariant),
                 ],
               ),
               const SizedBox(height: 8),
               Text(
                 '监听端口 $port · 已连接 ${clients.length} 台监控端',
-                style: AppTextStyle.footnote.of(context).copyWith(color: scheme.onSurfaceVariant),
+                style: AppTextStyle.footnote
+                    .of(context)
+                    .copyWith(color: scheme.onSurfaceVariant),
               ),
               const SizedBox(height: 14),
               FilledButton(
@@ -91,16 +95,23 @@ class _AgentPageState extends State<AgentPage> {
           items: [
             MioListItem(
               title: const Text('当前提权'),
-              trailing: TagBadge(
-                label: store.rootAvailable ? 'ROOT' : (store.shizukuAuthorized ? 'SHIZUKU' : '免提权'),
-                color: scheme.primary,
+              trailing: Text(
+                store.rootAvailable
+                    ? 'Root'
+                    : (store.shizukuAuthorized ? 'Shizuku' : '免提权'),
+                style: context.listValueStyle,
               ),
             ),
             MioListItem(
               title: const Text('设备型号'),
               trailing: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 210),
-                child: Text('${store.device['model'] ?? '—'}', style: context.listValueStyle, maxLines: 1, overflow: TextOverflow.ellipsis),
+                child: Text(
+                  '${store.device['model'] ?? '—'}',
+                  style: context.listValueStyle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
             ),
             MioListItem(
@@ -115,27 +126,36 @@ class _AgentPageState extends State<AgentPage> {
           items: [
             MioListItem(
               leading: const GlyphIcon(AppGlyphs.lock),
-              title: const Text('通知权限（前台服务通知）'),
-              trailing: mioChoiceTrailing(context, store.notificationGranted ? '已允许' : '去开启'),
+              title: const Text('通知权限'),
+              trailing: mioChoiceTrailing(
+                context,
+                store.notificationGranted ? '已允许' : '去开启',
+              ),
               onTap: store.notificationGranted
                   ? null
                   : () async {
                       await store.refreshAgentPrefs();
                       if (!store.notificationGranted) {
-                        showMioBanner('请在系统设置中为 Mio 开启通知权限', level: BannerLevel.warning);
+                        showMioBanner(
+                          '请在系统设置中为 Mio 开启通知权限',
+                          level: BannerLevel.warning,
+                        );
                       }
                     },
             ),
             MioListItem(
               leading: const GlyphIcon(AppGlyphs.bolt),
               title: const Text('忽略电池优化'),
-              trailing: mioChoiceTrailing(context, store.batteryWhitelisted ? '已加入' : '未加入'),
+              trailing: mioChoiceTrailing(
+                context,
+                store.batteryWhitelisted ? '已加入' : '未加入',
+              ),
               onTap: () async {
                 await store.requestBatteryWhitelist();
               },
             ),
             MioListItem.toggle(
-              title: const Text('锁屏保持连接（保持唤醒）'),
+              title: const Text('锁屏保持连接'),
               subtitle: const Text('开启后锁屏继续向监控端推送硬件快照'),
               value: store.agentKeepAwake,
               onChanged: (v) => store.setAgentKeepAwake(v),
@@ -146,7 +166,6 @@ class _AgentPageState extends State<AgentPage> {
         mioAnimatedSection(
           title: '已连接监控端 (${clients.length})',
           last: true,
-          footer: '被监控模式只向局域网监控端发送本机只读传感器与遥测快照。',
           items: [
             if (clients.isEmpty)
               const MioListItem(
@@ -156,15 +175,23 @@ class _AgentPageState extends State<AgentPage> {
               ),
             for (final (i, c) in clients.indexed)
               Builder(
-                key: ValueKey('agent_client_${asMap(c)['host'] ?? asMap(c)['ip'] ?? i}'),
+                key: ValueKey(
+                  'agent_client_${asMap(c)['host'] ?? asMap(c)['ip'] ?? i}',
+                ),
                 builder: (context) {
                   final cm = asMap(c);
-                  final host = cm['host']?.toString() ?? cm['ip']?.toString() ?? c.toString();
-                  final name = cm['name']?.toString() ?? cm['model']?.toString() ?? '';
+                  final host =
+                      cm['host']?.toString() ??
+                      cm['ip']?.toString() ??
+                      c.toString();
+                  final name =
+                      cm['name']?.toString() ?? cm['model']?.toString() ?? '';
                   return MioListItem(
                     leading: const GlyphIcon(AppGlyphs.wifi),
                     title: Text(name.isNotEmpty ? '$name ($host)' : host),
-                    subtitle: cm['since'] != null ? Text('连接自 ${cm['since']}') : null,
+                    subtitle: cm['since'] != null
+                        ? Text('连接自 ${cm['since']}')
+                        : null,
                   );
                 },
               ),

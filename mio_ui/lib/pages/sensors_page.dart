@@ -3,6 +3,7 @@ import 'package:prism_ui/prism_ui.dart';
 
 import '../bridge/mio_bridge.dart';
 import '../state/mio_store.dart';
+import '../ui/mio_store_builder.dart';
 import '../ui/icons/app_glyphs.dart';
 import '../ui/mio_list_item.dart';
 import '../ui/mio_overlays.dart';
@@ -35,22 +36,32 @@ class _SensorsPageState extends State<SensorsPage> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      MioStoreBuilder(store: widget.store, builder: _buildBody);
+
+  Widget _buildBody(BuildContext context) {
     final store = widget.store;
     final scheme = context.colorScheme;
     final query = _query.trim().toLowerCase();
 
-    final all = store.sensorsList.where((s) {
-      if (query.isEmpty) return true;
-      final name = '${s['name'] ?? ''}'.toLowerCase();
-      final vendor = '${s['vendor'] ?? ''}'.toLowerCase();
-      final st = '${s['stringType'] ?? ''}'.toLowerCase();
-      return name.contains(query) || vendor.contains(query) || st.contains(query);
-    }).toList(growable: false);
+    final all = store.sensorsList
+        .where((s) {
+          if (query.isEmpty) return true;
+          final name = '${s['name'] ?? ''}'.toLowerCase();
+          final vendor = '${s['vendor'] ?? ''}'.toLowerCase();
+          final st = '${s['stringType'] ?? ''}'.toLowerCase();
+          return name.contains(query) ||
+              vendor.contains(query) ||
+              st.contains(query);
+        })
+        .toList(growable: false);
 
     final groups = <String, List<Map<String, dynamic>>>{};
     for (final s in all) {
-      final cat = _sensorCategory(asInt(s['type']) ?? -1, s['stringType']?.toString());
+      final cat = _sensorCategory(
+        asInt(s['type']) ?? -1,
+        s['stringType']?.toString(),
+      );
       groups.putIfAbsent(cat, () => <Map<String, dynamic>>[]).add(s);
     }
 
@@ -63,13 +74,15 @@ class _SensorsPageState extends State<SensorsPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    '硬件传感器实时总线',
+                    '传感器',
                     style: AppTextStyle.headline.of(context, emphasized: true),
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    '已连接 ${store.sensorsList.length} 个传感器 · 当前显示 ${all.length} 个',
-                    style: AppTextStyle.footnote.of(context).copyWith(color: scheme.onSurfaceVariant),
+                    '已注册 ${store.sensorsList.length} 个 · ${store.liveSensors.length} 路实时数据${query.isEmpty ? '' : ' · 匹配 ${all.length} 个'}',
+                    style: AppTextStyle.footnote
+                        .of(context)
+                        .copyWith(color: scheme.onSurfaceVariant),
                   ),
                 ],
               ),
@@ -79,44 +92,6 @@ class _SensorsPageState extends State<SensorsPage> {
         ),
       ),
       const SizedBox(height: 12),
-      SectionCard(
-        title: '实时通道',
-        subtitle: '正在采集的实时数值流',
-        child: Row(
-          children: [
-            Expanded(
-              child: MetricCell(
-                label: '在线',
-                value: '${store.sensorsList.length}',
-                unit: '只',
-                valueFontSize: 26,
-              ),
-            ),
-            Expanded(
-              child: MetricCell(
-                label: '实时采样',
-                value: '${store.liveSensors.length}',
-                unit: '路',
-                color: scheme.primary,
-                valueFontSize: 26,
-              ),
-            ),
-          ],
-        ),
-      ),
-      if (store.liveSensors.isNotEmpty)
-        SectionCard(
-          title: '实时采样数据',
-          child: Column(
-            children: [
-              for (final e in store.liveSensors.entries.take(8))
-                InfoRow(
-                  label: '传感器类型 ${e.key}',
-                  value: asList(e.value).map((v) => asDouble(v)?.toStringAsFixed(2) ?? '$v').join(' / '),
-                ),
-            ],
-          ),
-        ),
       const SizedBox(height: 12),
       SearchField(
         controller: _searchController,
@@ -135,7 +110,9 @@ class _SensorsPageState extends State<SensorsPage> {
               children: [
                 Text(
                   '正在读取系统传感器列表…',
-                  style: AppTextStyle.subheadline.of(context).copyWith(color: scheme.onSurfaceVariant),
+                  style: AppTextStyle.subheadline
+                      .of(context)
+                      .copyWith(color: scheme.onSurfaceVariant),
                 ),
                 const SizedBox(height: 12),
                 const LinearProgressIndicator(),
@@ -158,7 +135,9 @@ class _SensorsPageState extends State<SensorsPage> {
             child: Center(
               child: Text(
                 '没有找到匹配“$_query”的传感器',
-                style: AppTextStyle.subheadline.of(context).copyWith(color: scheme.onSurfaceVariant),
+                style: AppTextStyle.subheadline
+                    .of(context)
+                    .copyWith(color: scheme.onSurfaceVariant),
               ),
             ),
           ),
@@ -180,7 +159,7 @@ class _SensorsPageState extends State<SensorsPage> {
     }
 
     return MioPageScaffold(
-      title: '全量传感器',
+      title: '传感器',
       store: store,
       onRefresh: () async {
         await store.refreshSensorsList();
@@ -197,16 +176,29 @@ class _SensorsPageState extends State<SensorsPage> {
     );
   }
 
-  Widget _buildSensorRow(BuildContext context, Map<String, dynamic> s, [int index = 0]) {
+  Widget _buildSensorRow(
+    BuildContext context,
+    Map<String, dynamic> s, [
+    int index = 0,
+  ]) {
     final type = asInt(s['type']) ?? -1;
     final values = _valuesOf(widget.store, s, type);
     final scheme = context.colorScheme;
     final valText = values.isEmpty
         ? '无实时值'
-        : values.take(3).map((v) => v.toStringAsFixed(v.abs() >= 100 ? 1 : 3)).join('  ');
+        : values
+              .take(3)
+              .map((v) => v.toStringAsFixed(v.abs() >= 100 ? 1 : 3))
+              .join('  ');
     return MioListItem(
-      key: ValueKey('sensor_${s['stringType'] ?? type}_${s['name'] ?? ''}_$index'),
-      title: Text('${s['name'] ?? 'Sensor #$type'}', maxLines: 1, overflow: TextOverflow.ellipsis),
+      key: ValueKey(
+        'sensor_${s['stringType'] ?? type}_${s['name'] ?? ''}_$index',
+      ),
+      title: Text(
+        '${s['name'] ?? 'Sensor #$type'}',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
       subtitle: Text(
         '${_shortType(s['stringType'])} · ${s['vendor'] ?? '未知厂商'}',
         maxLines: 1,
@@ -221,21 +213,27 @@ class _SensorsPageState extends State<SensorsPage> {
           style: AppTextStyle.footnote
               .of(context, emphasized: true)
               .toTabular
-              .copyWith(color: scheme.primary),
+              .copyWith(color: scheme.onSurface),
         ),
       ),
       onTap: () => _showSensorDetail(context, s, type),
       contextMenuBuilder: (_) => [
         PopupMenuItem(
           label: '复制传感器信息',
-          onPressed: () => copyMioText('${s['name']} (${s['stringType']})\n厂商: ${s['vendor']}\n量程: ${s['maxRange']}, 分辨率: ${s['resolution']}, 功耗: ${s['power']} mA'),
+          onPressed: () => copyMioText(
+            '${s['name']} (${s['stringType']})\n厂商: ${s['vendor']}\n量程: ${s['maxRange']}, 分辨率: ${s['resolution']}, 功耗: ${s['power']} mA',
+          ),
         ),
       ],
       contextMenuEnabled: true,
     );
   }
 
-  void _showSensorDetail(BuildContext context, Map<String, dynamic> s, int type) {
+  void _showSensorDetail(
+    BuildContext context,
+    Map<String, dynamic> s,
+    int type,
+  ) {
     showSnapSheet<void>(
       context,
       builder: (context, controller) {
@@ -253,21 +251,28 @@ class _SensorsPageState extends State<SensorsPage> {
                     children: [
                       Text(
                         '${s['name'] ?? ''}',
-                        style: AppTextStyle.title3.of(context, emphasized: true),
+                        style: AppTextStyle.title3.of(
+                          context,
+                          emphasized: true,
+                        ),
                       ),
                       const SizedBox(height: 12),
                       if (vals.isEmpty)
-                        Text('当前未收到该传感器的实时回调', style: AppTextStyle.footnote.of(context))
+                        Text(
+                          '当前未收到该传感器的实时回调',
+                          style: AppTextStyle.footnote.of(context),
+                        )
                       else
                         Wrap(
                           spacing: 8,
                           runSpacing: 8,
                           children: [
                             for (var i = 0; i < vals.length; i++)
-                              statusPill(
-                                context,
-                                '[轴 $i] ${vals[i].toStringAsFixed(4)}',
-                                context.colorScheme.primary,
+                              Text(
+                                '轴 $i · ${vals[i].toStringAsFixed(4)}',
+                                style: AppTextStyle.footnote
+                                    .of(context)
+                                    .toTabular,
                               ),
                           ],
                         ),
@@ -277,15 +282,50 @@ class _SensorsPageState extends State<SensorsPage> {
                 mioAnimatedSection(
                   title: '参数规格',
                   items: [
-                    MioListItem(title: const Text('类型编号 (type)'), trailing: Text('$type')),
-                    MioListItem(title: const Text('类型字符串'), trailing: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 190), child: Text('${s['stringType'] ?? '—'}', maxLines: 2, textAlign: TextAlign.end, overflow: TextOverflow.ellipsis))),
-                    MioListItem(title: const Text('厂商 (vendor)'), trailing: Text('${s['vendor'] ?? '—'}')),
-                    MioListItem(title: const Text('驱动版本'), trailing: Text('${s['version'] ?? '—'}')),
-                    MioListItem(title: const Text('最大量程'), trailing: Text(fmtNum(asDouble(s['maxRange']), 2))),
-                    MioListItem(title: const Text('分辨率'), trailing: Text('${s['resolution'] ?? '—'}')),
-                    MioListItem(title: const Text('功耗'), trailing: Text('${s['power'] ?? '—'} mA')),
-                    MioListItem(title: const Text('最小报告延迟'), trailing: Text('${s['minDelay'] ?? '—'} µs')),
-                    MioListItem(title: const Text('唤醒传感器'), trailing: Text(asBool(s['wakeUp']) ? '是' : '否')),
+                    MioListItem(
+                      title: const Text('类型编号 (type)'),
+                      trailing: Text('$type'),
+                    ),
+                    MioListItem(
+                      title: const Text('类型字符串'),
+                      trailing: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 190),
+                        child: Text(
+                          '${s['stringType'] ?? '—'}',
+                          maxLines: 2,
+                          textAlign: TextAlign.end,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                    MioListItem(
+                      title: const Text('厂商 (vendor)'),
+                      trailing: Text('${s['vendor'] ?? '—'}'),
+                    ),
+                    MioListItem(
+                      title: const Text('驱动版本'),
+                      trailing: Text('${s['version'] ?? '—'}'),
+                    ),
+                    MioListItem(
+                      title: const Text('最大量程'),
+                      trailing: Text(fmtNum(asDouble(s['maxRange']), 2)),
+                    ),
+                    MioListItem(
+                      title: const Text('分辨率'),
+                      trailing: Text('${s['resolution'] ?? '—'}'),
+                    ),
+                    MioListItem(
+                      title: const Text('功耗'),
+                      trailing: Text('${s['power'] ?? '—'} mA'),
+                    ),
+                    MioListItem(
+                      title: const Text('最小报告延迟'),
+                      trailing: Text('${s['minDelay'] ?? '—'} µs'),
+                    ),
+                    MioListItem(
+                      title: const Text('唤醒传感器'),
+                      trailing: Text(asBool(s['wakeUp']) ? '是' : '否'),
+                    ),
                   ],
                   last: true,
                 ),
@@ -297,11 +337,19 @@ class _SensorsPageState extends State<SensorsPage> {
     );
   }
 
-  static List<double> _valuesOf(MioStore store, Map<String, dynamic> s, int type) {
+  static List<double> _valuesOf(
+    MioStore store,
+    Map<String, dynamic> s,
+    int type,
+  ) {
     final live = store.liveSensors[type.toString()];
-    final liveList = asList(live).map((e) => asDouble(e)).whereType<double>().toList(growable: false);
+    final liveList = asList(
+      live,
+    ).map((e) => asDouble(e)).whereType<double>().toList(growable: false);
     if (liveList.isNotEmpty) return liveList;
-    return asList(s['values']).map((e) => asDouble(e)).whereType<double>().toList(growable: false);
+    return asList(
+      s['values'],
+    ).map((e) => asDouble(e)).whereType<double>().toList(growable: false);
   }
 
   static String _shortType(String? st) {
@@ -325,7 +373,7 @@ class _SensorsPageState extends State<SensorsPage> {
       case 9:
       case 17:
         return '方位与磁场';
-      
+
       case 5:
       case 6:
       case 7:

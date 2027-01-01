@@ -10,9 +10,16 @@ import '../ui/mio_fonts.dart';
 /// Single source of truth for telemetry frames, preferences, remote devices
 /// and the local monitoring agent, bridged to Kotlin over Method/EventChannel.
 class MioStore extends ChangeNotifier {
-  MioStore() : _bridge = MioNativeBridge.instance;
+  MioStore({MioBridge? bridge}) : _bridge = bridge ?? MioNativeBridge.instance;
 
-  final MioNativeBridge _bridge;
+  final MioBridge _bridge;
+  final ChangeNotifier appChanges = ChangeNotifier();
+  bool _disposed = false;
+  bool _initializing = false;
+  int _refreshes = 0;
+  int _epoch = 0;
+  String? bridgeError;
+  bool _streamFailed = false;
   StreamSubscription<Map<String, dynamic>>? _sub;
 
   bool ready = false;
@@ -40,10 +47,66 @@ class MioStore extends ChangeNotifier {
 
   final Set<VoidCallback> _frameListeners = <VoidCallback>{};
 
+  @override
+  void notifyListeners() {
+    if (!_disposed) super.notifyListeners();
+  }
+
+  void _notifyApp() {
+    if (!_disposed) appChanges.notifyListeners();
+  }
+
+  Future<dynamic> _call(String method, [dynamic args]) async {
+    if (_disposed) throw StateError('Store disposed');
+    final epoch = _epoch;
+    final result = await _bridge.call(method, args);
+    if (_disposed || epoch != _epoch) throw StateError('Store request expired');
+    return result;
+  }
+
+  void _acceptFrame(Map<String, dynamic> value) {
+    if (_disposed || value.isEmpty) return;
+    final oldTs = asInt(frame['ts']);
+    final newTs = asInt(value['ts']);
+    if (oldTs != null && newTs != null && newTs <= oldTs) return;
+    final first = frame.isEmpty;
+    final recovered = bridgeError != null && !_streamFailed;
+    if (recovered) bridgeError = null;
+    frame = value;
+    frameTick++;
+    notifyListeners();
+    for (final cb in _frameListeners.toList()) { cb(); }
+    if (first || recovered) _notifyApp();
+  }
+
+  void _onEvent(Map<String, dynamic> event) {
+    if (_disposed || event['data'] is! Map) return;
+    final map = asMap(event['data']);
+    switch (event['type']) {
+      case 'frame': _acceptFrame(map); break;
+      case 'prefs':
+        prefs = {...prefs, ...map};
+        _notifyApp();
+        notifyListeners();
+        break;
+      case 'remote': remote = map; notifyListeners(); break;
+      case 'agent': agent = map; notifyListeners(); break;
+      case 'bridge':
+        _streamFailed = !asBool(map['connected']);
+        bridgeError = asBool(map['connected']) ? null :
+            (map['message']?.toString() ?? '原生连接不可用，请重试');
+        _notifyApp();
+        notifyListeners();
+        break;
+    }
+  }
+
   static Map<String, dynamic> defaultPrefs() => <String, dynamic>{
         'themeMode': 'system',
         'seedColor': -13931344, // 0xFF2B6CB0 signed 32-bit
         'colorStyle': 'soft',
+        'backgroundGlow': 'soft',
+        'backgroundFlow': false,
         'pureBlack': false,
         'glassQuality': 'ultra',
         'floatingBar': true,
@@ -60,42 +123,18 @@ class MioStore extends ChangeNotifier {
       };
 
   Future<void> init() async {
-    await _bridge.startListening();
-    isDemo = _bridge.isDemo;
-    _sub = _bridge.events.listen((event) {
-      final type = event['type'];
-      final data = event['data'];
-      if (type == null || data is! Map) return;
-      final map = Map<String, dynamic>.from(asMap(data));
-      switch (type) {
-        case 'frame':
-          frame = map;
-          frameTick++;
-          notifyListeners();
-          for (final cb in _frameListeners.toList()) {
-            cb();
-          }
-          break;
-        case 'prefs':
-          prefs = <String, dynamic>{...prefs, ...map};
-          notifyListeners();
-          break;
-        case 'remote':
-          remote = map;
-          notifyListeners();
-          break;
-        case 'agent':
-          agent = map;
-          notifyListeners();
-          break;
-      }
-    });
+    if (_disposed || _initializing || ready) return;
+    _initializing = true;
+    _sub ??= _bridge.events.listen(_onEvent);
     try {
-      final boot = asMap(await _bridge.call('getBootstrap'));
+      await _bridge.startListening();
+      if (_disposed) return;
+      isDemo = _bridge.isDemo;
+      final boot = asMap(await _call('getBootstrap'));
       if (boot.isNotEmpty) {
         device = asMap(boot['device']);
         prefs = <String, dynamic>{...prefs, ...asMap(boot['prefs'])};
-        if (asMap(boot['frame']).isNotEmpty) frame = asMap(boot['frame']);
+        _acceptFrame(asMap(boot['frame']));
         if (asMap(boot['remote']).isNotEmpty) remote = asMap(boot['remote']);
         if (asMap(boot['agent']).isNotEmpty) agent = asMap(boot['agent']);
         batteryWhitelisted = asBool(boot['batteryWhitelisted'], batteryWhitelisted);
@@ -103,13 +142,33 @@ class MioStore extends ChangeNotifier {
         keepAlive = asList(boot['keepAlive']).map(asMap).toList(growable: false);
         recentLockTip = boot['recentLockTip']?.toString() ?? '';
       }
+      await refreshAgentPrefs();
+      if (_sensorRefs > 0) {
+        await _call('setSensorsActive', true);
+        _sensorsActive = true;
+        await refreshSensorsList();
+      }
     } catch (_) {
-      // Native side might still be warming up; event stream continues.
+      if (!_disposed) bridgeError = '原生初始化失败，请重试连接';
+    } finally {
+      _initializing = false;
+      if (!_disposed) {
+        ready = true;
+        _notifyApp();
+        notifyListeners();
+      }
     }
-    isDemo = _bridge.isDemo;
-    await refreshAgentPrefs();
-    ready = true;
-    notifyListeners();
+  }
+
+  Future<void> retryConnection() async {
+    if (_disposed || _initializing) return;
+    _epoch++;
+    ready = false;
+    bridgeError = null;
+    _streamFailed = false;
+    _notifyApp();
+    await _bridge.dispose();
+    if (!_disposed) await init();
   }
 
   void addFrameListener(VoidCallback cb) => _frameListeners.add(cb);
@@ -120,6 +179,12 @@ class MioStore extends ChangeNotifier {
   String get themeMode => prefs['themeMode']?.toString() ?? 'system';
   int get seedColorRaw => (asInt(prefs['seedColor']) ?? -13931344) & 0xFFFFFFFF;
   String get colorStyle => prefs['colorStyle']?.toString() ?? 'soft';
+  String get backgroundGlow => switch (prefs['backgroundGlow']) {
+    'off' => 'off',
+    'rich' => 'rich',
+    _ => 'soft',
+  };
+  bool get backgroundFlow => prefs['backgroundFlow'] == true;
   bool get pureBlack => asBool(prefs['pureBlack']);
   String get glassQuality {
     final raw = prefs['glassQuality']?.toString() ?? 'ultra';
@@ -157,19 +222,26 @@ class MioStore extends ChangeNotifier {
   bool get hapticFeedback => asBool(prefs['hapticFeedback'], true);
 
   Future<void> setPref(String key, dynamic value) async {
+    if (_disposed) return;
     var sendValue = value;
     if (key == 'seedColor' && value is int) {
       sendValue = value.toSigned(32);
+    } else if (key == 'backgroundGlow' && value != null) {
+      sendValue = value == 'off' || value == 'rich' ? value : 'soft';
+    } else if (key == 'backgroundFlow' && value != null) {
+      sendValue = value == true;
     }
-    prefs = <String, dynamic>{...prefs, key: key == 'seedColor' ? sendValue : value};
+    prefs = <String, dynamic>{...prefs, key: sendValue};
+    _notifyApp();
     notifyListeners();
     try {
-      final res = await _bridge.call('setPreference', <String, dynamic>{
+      final res = await _call('setPreference', <String, dynamic>{
         'key': key,
         'value': sendValue,
       });
       if (res is Map) {
         prefs = <String, dynamic>{...prefs, ...asMap(res)};
+        _notifyApp();
         notifyListeners();
       }
     } catch (_) {}
@@ -203,7 +275,7 @@ class MioStore extends ChangeNotifier {
   Map<String, dynamic> get hist => _memo('hist', () => asMap(frame['hist']));
   List<double> histDoubles(String key) => _memo(
       'hist_$key',
-      () => asList(hist[key]).map((e) => asDouble(e) ?? 0).toList(growable: false));
+      () => asList(hist[key]).map(asDouble).whereType<double>().toList(growable: false));
   List<Map<String, dynamic>> get thermalAll => _memo(
       'thermalAll', () => asList(frame['thermalAll']).map(asMap).toList(growable: false));
   List<Map<String, dynamic>> get thermalTop => _memo(
@@ -260,30 +332,35 @@ class MioStore extends ChangeNotifier {
   // ---------------- Actions ----------------
 
   Future<void> refresh({bool force = true}) async {
+    if (_disposed) return;
+    final requestEpoch = _epoch;
+    _refreshes++;
     refreshing = true;
     barLoading.value = true;
     notifyListeners();
     try {
-      final res = await _bridge.call(force ? 'forceRefresh' : 'quickRefresh');
-      if (res is Map && asMap(res).isNotEmpty) {
-        frame = asMap(res);
-        frameTick++;
-      } else {
-        final snap = asMap(await _bridge.call('getSnapshot'));
-        if (snap.isNotEmpty) frame = snap;
-        frameTick++;
-      }
+      final res = await _call(force ? 'forceRefresh' : 'quickRefresh');
+      final snap = res is Map && asMap(res).isNotEmpty
+          ? asMap(res) : asMap(await _call('getSnapshot'));
+      _acceptFrame(snap);
     } catch (_) {
+      if (!_disposed && requestEpoch == _epoch) {
+        bridgeError = '刷新采样失败，保留最后一次数据，请重试连接';
+        _notifyApp();
+      }
     } finally {
-      refreshing = false;
-      barLoading.value = false;
-      notifyListeners();
+      _refreshes--;
+      if (!_disposed) {
+        refreshing = _refreshes > 0;
+        barLoading.value = refreshing;
+        notifyListeners();
+      }
     }
   }
 
   Future<String> oneClickAuth() async {
     try {
-      final msg = (await _bridge.call('oneClickAuth'))?.toString() ?? '授权请求已发送';
+      final msg = (await _call('oneClickAuth'))?.toString() ?? '授权请求已发送';
       await refresh(force: false);
       return msg;
     } catch (e) {
@@ -293,14 +370,14 @@ class MioStore extends ChangeNotifier {
 
   Future<void> requestShizukuPermission() async {
     try {
-      await _bridge.call('requestShizukuPermission');
+      await _call('requestShizukuPermission');
     } catch (_) {}
     await refresh(force: false);
   }
 
   Future<dynamic> launchShizuku() async {
     try {
-      return await _bridge.call('launchShizuku');
+      return await _call('launchShizuku');
     } catch (e) {
       return e.toString();
     }
@@ -308,13 +385,13 @@ class MioStore extends ChangeNotifier {
 
   Future<void> openUrl(String url) async {
     try {
-      await _bridge.call('openUrl', url);
+      await _call('openUrl', url);
     } catch (_) {}
   }
 
   Future<List<Map<String, dynamic>>> getTimeInState(int core) async {
     try {
-      final res = await _bridge.call('getTimeInState', core);
+      final res = await _call('getTimeInState', core);
       return asList(res).map(asMap).toList(growable: false);
     } catch (_) {
       return const <Map<String, dynamic>>[];
@@ -323,7 +400,7 @@ class MioStore extends ChangeNotifier {
 
   Future<String> exportCsv() async {
     try {
-      final msg = await _bridge.call('exportCsv');
+      final msg = await _call('exportCsv');
       return msg?.toString() ?? 'CSV 导出完成';
     } catch (e) {
       return 'CSV 导出失败：$e';
@@ -332,14 +409,15 @@ class MioStore extends ChangeNotifier {
 
   Future<void> requestBatteryWhitelist() async {
     try {
-      await _bridge.call('requestBatteryWhitelist');
+      await _call('requestBatteryWhitelist');
     } catch (_) {}
     // The user has to confirm the system dialog; poll a couple of times so the
     // switch updates without requiring an app resume.
     for (final ms in const <int>[700, 1600, 3000]) {
       await Future<void>.delayed(Duration(milliseconds: ms));
+      if (_disposed) return;
       try {
-        final ok = await _bridge.call('isBatteryWhitelisted');
+        final ok = await _call('isBatteryWhitelisted');
         batteryWhitelisted = ok == true;
         notifyListeners();
         if (batteryWhitelisted) break;
@@ -350,7 +428,7 @@ class MioStore extends ChangeNotifier {
 
   Future<String> launchBrandKeepAlive(String id) async {
     try {
-      final res = await _bridge.call('launchBrandKeepAlive', id);
+      final res = await _call('launchBrandKeepAlive', id);
       return res?.toString() ?? '已尝试打开系统设置';
     } catch (e) {
       return '无法打开该设置页：$e';
@@ -359,7 +437,7 @@ class MioStore extends ChangeNotifier {
 
   Future<void> startMonitorScan() async {
     try {
-      final r = asMap(await _bridge.call('startMonitorScan'));
+      final r = asMap(await _call('startMonitorScan'));
       if (r.isNotEmpty) remote = r;
       notifyListeners();
     } catch (_) {}
@@ -367,7 +445,7 @@ class MioStore extends ChangeNotifier {
 
   Future<void> stopMonitorScan() async {
     try {
-      final r = asMap(await _bridge.call('stopMonitorScan'));
+      final r = asMap(await _call('stopMonitorScan'));
       if (r.isNotEmpty) remote = r;
       notifyListeners();
     } catch (_) {}
@@ -377,7 +455,7 @@ class MioStore extends ChangeNotifier {
     remote = <String, dynamic>{...remote, 'autoConnect': v};
     notifyListeners();
     try {
-      final r = asMap(await _bridge.call('setMonitorAutoConnect', v));
+      final r = asMap(await _call('setMonitorAutoConnect', v));
       if (r.isNotEmpty) {
         remote = r;
         notifyListeners();
@@ -389,7 +467,7 @@ class MioStore extends ChangeNotifier {
     remote = <String, dynamic>{...remote, 'autoReconnect': v};
     notifyListeners();
     try {
-      final r = asMap(await _bridge.call('setMonitorAutoReconnect', v));
+      final r = asMap(await _call('setMonitorAutoReconnect', v));
       if (r.isNotEmpty) {
         remote = r;
         notifyListeners();
@@ -399,7 +477,7 @@ class MioStore extends ChangeNotifier {
 
   Future<String> manualAddDevice(String host, int port) async {
     try {
-      final key = (await _bridge.call('manualAddDevice', <String, dynamic>{
+      final key = (await _call('manualAddDevice', <String, dynamic>{
                 'host': host,
                 'port': port,
               }))
@@ -414,7 +492,7 @@ class MioStore extends ChangeNotifier {
 
   Future<void> removeDevice(String key) async {
     try {
-      await _bridge.call('removeDevice', key);
+      await _call('removeDevice', key);
       final list = (remote['devices'] as List<dynamic>? ?? <dynamic>[])
           .where((e) => asMap(e)['key'] != key)
           .toList();
@@ -425,13 +503,13 @@ class MioStore extends ChangeNotifier {
 
   Future<void> connectDevice(String key) async {
     try {
-      await _bridge.call('connectDevice', key);
+      await _call('connectDevice', key);
     } catch (_) {}
   }
 
   Future<String> startAgent() async {
     try {
-      final msg = (await _bridge.call('startAgent'))?.toString() ?? '启动中';
+      final msg = (await _call('startAgent'))?.toString() ?? '启动中';
       await refreshAgentPrefs();
       return msg;
     } catch (e) {
@@ -441,7 +519,7 @@ class MioStore extends ChangeNotifier {
 
   Future<String> stopAgent() async {
     try {
-      final msg = (await _bridge.call('stopAgent'))?.toString() ?? '已停止';
+      final msg = (await _call('stopAgent'))?.toString() ?? '已停止';
       return msg;
     } catch (e) {
       return '停止失败：$e';
@@ -452,13 +530,13 @@ class MioStore extends ChangeNotifier {
     agentKeepAwake = v;
     notifyListeners();
     try {
-      await _bridge.call('setAgentKeepAwake', v);
+      await _call('setAgentKeepAwake', v);
     } catch (_) {}
   }
 
   Future<void> refreshAgentPrefs() async {
     try {
-      final p = asMap(await _bridge.call('getAgentPrefs'));
+      final p = asMap(await _call('getAgentPrefs'));
       if (p.isNotEmpty) {
         agentKeepAwake = asBool(p['keepAwake'], agentKeepAwake);
         batteryWhitelisted = asBool(p['batteryWhitelisted'], batteryWhitelisted);
@@ -474,23 +552,25 @@ class MioStore extends ChangeNotifier {
   bool _sensorsActive = false;
 
   Future<void> acquireSensors() async {
+    if (_disposed) return;
     _sensorRefs++;
     if (_sensorsActive) return;
     _sensorsActive = true;
     try {
-      await _bridge.call('setSensorsActive', true);
-      final list = await _bridge.call('getSensorsList');
+      await _call('setSensorsActive', true);
+      final list = await _call('getSensorsList');
       sensorsList = asList(list).map(asMap).toList(growable: false);
       notifyListeners();
-    } catch (_) {}
+    } catch (_) { _sensorsActive = false; }
   }
 
   Future<void> releaseSensors() async {
+    if (_disposed) return;
     if (_sensorRefs > 0) _sensorRefs--;
     if (_sensorRefs == 0 && _sensorsActive) {
       _sensorsActive = false;
       try {
-        await _bridge.call('setSensorsActive', false);
+        await _call('setSensorsActive', false);
       } catch (_) {}
       notifyListeners();
     }
@@ -498,7 +578,7 @@ class MioStore extends ChangeNotifier {
 
   Future<void> refreshSensorsList() async {
     try {
-      final list = await _bridge.call('getSensorsList');
+      final list = await _call('getSensorsList');
       sensorsList = asList(list).map(asMap).toList(growable: false);
       notifyListeners();
     } catch (_) {}
@@ -506,8 +586,13 @@ class MioStore extends ChangeNotifier {
 
   @override
   void dispose() {
-    _sub?.cancel();
-    _bridge.dispose();
+    if (_disposed) return;
+    _disposed = true;
+    _epoch++;
+    _frameListeners.clear();
+    unawaited(_sub?.cancel());
+    unawaited(_bridge.dispose());
+    appChanges.dispose();
     barLoading.dispose();
     super.dispose();
   }

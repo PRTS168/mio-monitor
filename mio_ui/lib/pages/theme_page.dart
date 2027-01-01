@@ -1,9 +1,9 @@
-
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/glyph_icon.dart';
 import 'package:prism_ui/prism_ui.dart';
 
 import '../state/mio_store.dart';
+import '../ui/mio_store_builder.dart';
 import '../ui/icons/app_glyphs.dart';
 import '../ui/mio_fonts.dart';
 import '../ui/mio_haptics.dart';
@@ -26,20 +26,23 @@ class ThemePage extends StatelessWidget {
       mioPreviewSchemeOf(store, b, pureBlack: pureBlack, seedOverride: color);
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      MioStoreBuilder(store: store, builder: _buildBody);
+
+  Widget _buildBody(BuildContext context) {
     final floating = store.floatingBar;
     final glass = mioGlassQualityOf(store.glassQuality) != null;
     final scheme = context.colorScheme;
     final currentBright = Theme.of(context).brightness;
 
     Widget miniFor(bool f, {bool? lg, int selected = 0}) => MiniScreenThumb(
-          screen: MiniScreen(
-            colorScheme: _schemeFor(currentBright),
-            floatingBar: f,
-            liquidGlass: lg ?? glass,
-            selected: selected,
-          ),
-        );
+      screen: MiniScreen(
+        colorScheme: _schemeFor(currentBright),
+        floatingBar: f,
+        liquidGlass: lg ?? glass,
+        selected: selected,
+      ),
+    );
 
     return MioPageScaffold(
       title: '主题与外观',
@@ -50,11 +53,17 @@ class ThemePage extends StatelessWidget {
           glyph: AppGlyphs.reset,
           tooltip: '恢复默认外观',
           onPressed: () async {
-            final ok = await showMioConfirm('恢复默认外观', '将重置主题模式、种子色、纯黑、液态玻璃、字体样式、震动反馈、底栏与切页动画为默认值，确定继续吗？', confirmText: '恢复默认');
+            final ok = await showMioConfirm(
+              '恢复默认外观',
+              '将重置主题模式、种子色、色彩风格、背景光效与动态流动、纯黑、液态玻璃、字体样式、震动反馈、底栏与切页动画为默认值，确定继续吗？',
+              confirmText: '恢复默认',
+            );
             if (!ok) return;
             await store.setPref('themeMode', 'system');
             await store.setPref('seedColor', -13931344);
             await store.setPref('colorStyle', 'soft');
+            await store.setPref('backgroundGlow', 'soft');
+            await store.setPref('backgroundFlow', false);
             await store.setPref('pureBlack', false);
             await store.setPref('glassQuality', 'ultra');
             await store.setPref('floatingBar', true);
@@ -147,7 +156,7 @@ class ThemePage extends StatelessWidget {
             for (final ta in ['slide', 'fade'])
               PreviewChoice(
                 value: ta,
-                label: ta == 'slide' ? '滑动切换 (Slide)' : '淡入微移 (Fade)',
+                label: ta == 'slide' ? '滑动' : '淡入',
                 pictogram: MiniScreenThumb(
                   screen: MiniScreen(
                     colorScheme: scheme,
@@ -156,29 +165,30 @@ class ThemePage extends StatelessWidget {
                     selected: 1,
                     previous: 0,
                     progress: 0.55,
-                    tabAnimation: ta == 'slide' ? TabAnimation.slide : TabAnimation.fade,
+                    tabAnimation: ta == 'slide'
+                        ? TabAnimation.slide
+                        : TabAnimation.fade,
                   ),
                 ),
               ),
           ],
           onChanged: (v) {
             store.setPref('tabAnimation', v);
-            showMioBanner(v == 'fade' ? '已切换为 Fade 淡入切页（点击预览手机 Dock 预览）' : '已切换为 Slide 滑动切页（点击预览手机 Dock 预览）', level: BannerLevel.info);
           },
         ),
 
         const SizedBox(height: infoSectionSpacing),
 
         PreviewChoiceGroup<String>(
-          info: const Info(label: '液态玻璃着色器', glyph: AppGlyphs.liquidGlass),
+          info: const Info(label: '玻璃细节', glyph: AppGlyphs.liquidGlass),
           value: store.glassQuality,
           choices: [
             for (final mode in const ['standard', 'ultra'])
               PreviewChoice(
                 value: mode,
                 label: switch (mode) {
-                  'standard' => '标准 Standard',
-                  _ => '极致 Ultra',
+                  'standard' => '标准',
+                  _ => '精细',
                 },
                 pictogram: MiniScreenThumb(
                   screen: MiniScreen(
@@ -200,7 +210,7 @@ class ThemePage extends StatelessWidget {
           child: generateGroup([
             MioListItem.toggle(
               title: const Text('减少动效'),
-              subtitle: const Text('关闭弹跳、缩放与切页过渡动画（遵循系统无障碍）'),
+              subtitle: const Text('关闭弹跳、缩放与切页过渡，始终遵循系统设置'),
               value: store.reduceMotion,
               onChanged: (v) => store.setPref('reduceMotion', v),
             ),
@@ -215,14 +225,13 @@ class ThemePage extends StatelessWidget {
               },
             ),
             MioListItem.toggle(
-              title: const Text('显示角色立绘'),
-              subtitle: const Text('监控页标题卡展示原创插画'),
+              title: const Text('页面插画'),
+              subtitle: const Text('在传感器和使用引导中显示插画'),
               value: store.showArtwork,
               onChanged: (v) => store.setPref('showArtwork', v),
             ),
             MioListItem.toggle(
               title: const Text('展开宽屏侧边栏'),
-              subtitle: const Text('宽屏下默认展开导航文字'),
               value: store.sidebarExpanded,
               onChanged: (v) => store.setPref('sidebarExpanded', v),
             ),
@@ -241,19 +250,22 @@ class ThemePage extends StatelessWidget {
     );
   }
 
-  Widget _buildThemeModeGroup(BuildContext context, Widget Function(bool f) miniFor) {
+  Widget _buildThemeModeGroup(
+    BuildContext context,
+    Widget Function(bool f) miniFor,
+  ) {
     final floating = store.floatingBar;
     final glass = mioGlassQualityOf(store.glassQuality) != null;
     Widget lightS() => MiniScreen(
-          colorScheme: _schemeFor(Brightness.light),
-          floatingBar: floating,
-          liquidGlass: glass,
-        );
+      colorScheme: _schemeFor(Brightness.light),
+      floatingBar: floating,
+      liquidGlass: glass,
+    );
     Widget darkS() => MiniScreen(
-          colorScheme: _schemeFor(Brightness.dark),
-          floatingBar: floating,
-          liquidGlass: glass,
-        );
+      colorScheme: _schemeFor(Brightness.dark),
+      floatingBar: floating,
+      liquidGlass: glass,
+    );
     return PreviewChoiceGroup<String>(
       info: const Info(label: '外观模式', glyph: AppGlyphs.sun),
       value: store.themeMode,
@@ -348,6 +360,26 @@ class ThemePage extends StatelessWidget {
               textBuilder: mioColorStyleLabel,
               onChanged: (v) => store.setPref('colorStyle', v),
             ),
+            MioListItem<String>.options(
+              key: const ValueKey('background-glow-options'),
+              title: const Text('背景光效'),
+              subtitle: const Text('跟随种子色与色彩风格，纯黑模式下隐藏'),
+              options: const ['off', 'soft', 'rich'],
+              value: store.backgroundGlow,
+              textBuilder: (value) => switch (value) {
+                'off' => '关闭',
+                'rich' => '浓郁',
+                _ => '柔和',
+              },
+              onChanged: (value) => store.setPref('backgroundGlow', value),
+            ),
+            MioListItem.toggle(
+              key: const ValueKey('background-flow-toggle'),
+              title: const Text('动态流动'),
+              subtitle: const Text('缓慢流动，减少动效时保持静止'),
+              value: store.backgroundFlow,
+              onChanged: (value) => store.setPref('backgroundFlow', value),
+            ),
           ]),
         ],
       ),
@@ -358,7 +390,10 @@ class ThemePage extends StatelessWidget {
     showSnapSheet<void>(
       context,
       builder: (context, controller) {
-        return _CustomColorPicker(store: store, initialColor: Color(store.seedColorRaw));
+        return _CustomColorPicker(
+          store: store,
+          initialColor: Color(store.seedColorRaw),
+        );
       },
     );
   }
@@ -366,7 +401,6 @@ class ThemePage extends StatelessWidget {
   static String _hexOf(int argb) =>
       '#${(argb & 0xFFFFFF).toRadixString(16).padLeft(6, '0').toUpperCase()}';
 }
-
 
 class _ColorSwatch extends StatelessWidget {
   const _ColorSwatch({
@@ -475,7 +509,9 @@ class _AddColorButton extends StatelessWidget {
               width: _ColorSwatch.dot,
               height: _ColorSwatch.dot,
               decoration: ShapeDecoration(
-                color: context.raisedSurfaceLevel.next.colorOf(context.colorScheme),
+                color: context.raisedSurfaceLevel.next.colorOf(
+                  context.colorScheme,
+                ),
                 shape: AppShape.circle,
               ),
               child: GlyphIcon(
@@ -520,7 +556,10 @@ class _CustomColorPickerState extends State<_CustomColorPicker> {
           onPressed: () {
             widget.store.setPref('seedColor', argb);
             Navigator.of(context).maybePop();
-            showMioBanner('种子色已更新为 ${ThemePage._hexOf(argb)}', level: BannerLevel.success);
+            showMioBanner(
+              '种子色已更新为 ${ThemePage._hexOf(argb)}',
+              level: BannerLevel.success,
+            );
           },
         ),
       ],
@@ -545,11 +584,21 @@ class _CustomColorPickerState extends State<_CustomColorPicker> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text('预览种子色', style: AppTextStyle.headline.of(context, emphasized: true)),
+                        Text(
+                          '预览种子色',
+                          style: AppTextStyle.headline.of(
+                            context,
+                            emphasized: true,
+                          ),
+                        ),
                         const SizedBox(height: 4),
-                        Text(ThemePage._hexOf(argb), style: AppTextStyle.title3.of(context).toTabular.copyWith(color: scheme.onSurfaceVariant)),
-                        const SizedBox(height: 4),
-                        Text('下方手机预览实时应用此颜色', style: AppTextStyle.caption1.of(context).copyWith(color: scheme.onSurfaceVariant)),
+                        Text(
+                          ThemePage._hexOf(argb),
+                          style: AppTextStyle.title3
+                              .of(context)
+                              .toTabular
+                              .copyWith(color: scheme.onSurfaceVariant),
+                        ),
                       ],
                     ),
                   ),
@@ -645,7 +694,12 @@ class _CustomColorPickerState extends State<_CustomColorPicker> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(label, style: AppTextStyle.body.of(context)),
-              Text(valueText, style: AppTextStyle.body.of(context, emphasized: true).toTabular),
+              Text(
+                valueText,
+                style: AppTextStyle.body
+                    .of(context, emphasized: true)
+                    .toTabular,
+              ),
             ],
           ),
           const SizedBox(height: 8),
@@ -685,15 +739,18 @@ class _FontSection extends StatelessWidget {
                   return MioListItem(
                     title: Text(
                       option.name,
-                      style: mioFontPreviewStyle(
-                        context,
-                        option,
-                        size: 16,
-                        weight: selected ? FontWeight.w600 : FontWeight.w500,
-                        height: 1.25,
-                      ).copyWith(
-                        color: selected ? scheme.primary : scheme.onSurface,
-                      ),
+                      style:
+                          mioFontPreviewStyle(
+                            context,
+                            option,
+                            size: 16,
+                            weight: selected
+                                ? FontWeight.w600
+                                : FontWeight.w500,
+                            height: 1.25,
+                          ).copyWith(
+                            color: selected ? scheme.primary : scheme.onSurface,
+                          ),
                     ),
                     subtitle: Padding(
                       padding: const EdgeInsets.only(top: 4),
@@ -706,21 +763,23 @@ class _FontSection extends StatelessWidget {
                             option.sample,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: mioFontPreviewStyle(
-                              context,
-                              option,
-                              size: 14,
-                              weight: FontWeight.w400,
-                              height: 1.3,
-                            ).copyWith(
-                              color: selected
-                                  ? scheme.onSurface
-                                  : scheme.onSurfaceVariant,
-                            ),
+                            style:
+                                mioFontPreviewStyle(
+                                  context,
+                                  option,
+                                  size: 14,
+                                  weight: FontWeight.w400,
+                                  height: 1.3,
+                                ).copyWith(
+                                  color: selected
+                                      ? scheme.onSurface
+                                      : scheme.onSurfaceVariant,
+                                ),
                           ),
                           Text(
                             option.subtitle,
-                            style: AppTextStyle.caption1.of(context)
+                            style: AppTextStyle.caption1
+                                .of(context)
                                 .copyWith(color: scheme.onSurfaceVariant),
                           ),
                         ],
@@ -745,7 +804,8 @@ class _FontSection extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
             child: Text(
               '字体均已离线内置（SIL OFL 1.1），切换即时生效并随主题平滑交叉淡化。',
-              style: AppTextStyle.caption1.of(context)
+              style: AppTextStyle.caption1
+                  .of(context)
                   .copyWith(color: scheme.onSurfaceVariant),
             ),
           ),
@@ -805,22 +865,43 @@ class _TextScaleSectionState extends State<_TextScaleSection> {
                         curve: Curves.easeOutCubic,
                         alignment: Alignment.topLeft,
                         child: MediaQuery(
-                          data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(scale)),
+                          data: MediaQuery.of(
+                            context,
+                          ).copyWith(textScaler: TextScaler.linear(scale)),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             spacing: 4,
                             children: [
-                              Text('Aa', style: AppTextStyle.title3.of(context)),
-                              Text('Mio Monitor 实时温度与频率预览', style: AppTextStyle.subheadline.of(context).copyWith(color: scheme.onSurfaceVariant)),
+                              Text(
+                                'Aa',
+                                style: AppTextStyle.title3.of(context),
+                              ),
+                              Text(
+                                '温度与频率',
+                                style: AppTextStyle.subheadline
+                                    .of(context)
+                                    .copyWith(color: scheme.onSurfaceVariant),
+                              ),
                             ],
                           ),
                         ),
                       ),
                     ),
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                      decoration: ShapeDecoration(color: level.next.colorOf(scheme), shape: AppShape.full),
-                      child: Text(percent, style: AppTextStyle.subheadline.of(context, emphasized: true).toTabular),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      decoration: ShapeDecoration(
+                        color: level.next.colorOf(scheme),
+                        shape: AppShape.full,
+                      ),
+                      child: Text(
+                        percent,
+                        style: AppTextStyle.subheadline
+                            .of(context, emphasized: true)
+                            .toTabular,
+                      ),
                     ),
                   ],
                 ),
@@ -845,18 +926,31 @@ class _TextScaleSectionState extends State<_TextScaleSection> {
                       _draft = null;
                       _scaleStep = null;
                     });
-                    store.setPref('textScale', double.parse(v.toStringAsFixed(2)));
+                    store.setPref(
+                      'textScale',
+                      double.parse(v.toStringAsFixed(2)),
+                    );
                   },
                 ),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text('80%', style: AppTextStyle.caption1.of(context).copyWith(color: scheme.onSurfaceVariant)),
+                    Text(
+                      '80%',
+                      style: AppTextStyle.caption1
+                          .of(context)
+                          .copyWith(color: scheme.onSurfaceVariant),
+                    ),
                     TextButton(
                       onPressed: () => store.setPref('textScale', 1.0),
                       child: const Text('重置为 100%'),
                     ),
-                    Text('140%', style: AppTextStyle.caption1.of(context).copyWith(color: scheme.onSurfaceVariant)),
+                    Text(
+                      '140%',
+                      style: AppTextStyle.caption1
+                          .of(context)
+                          .copyWith(color: scheme.onSurfaceVariant),
+                    ),
                   ],
                 ),
               ],

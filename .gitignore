@@ -17,7 +17,17 @@
 *.ap_
 *.dex
 *.keystore
-!debug.keystore
+*.jks
+*.p12
+*.pfx
+*.key
+*.pem
+/key.properties
+/keystore.properties
+/signing.properties
+.env
+.env.*
+!.env.example
 
 # Local backups (not for distribution)
 /backups/
@@ -32,6 +42,10 @@
 
 # 内部交接文档（含本机与测试设备信息）
 /交接工作文档.md
+/HANDOFF.md
+/work/
+/outputs/
+/artifacts/
 
 # Flutter module build & ephemeral host wrappers
 /mio_ui/.dart_tool/

@@ -6,6 +6,7 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import com.a41probe.monitor.BuildConfig
 import kotlinx.coroutines.CancellationException
@@ -38,6 +39,10 @@ class TelemetryEngine(private val context: Context) {
     private val collector = SnapshotCollector(ctx)
     private var job: Job? = null
     private var halJob: Job? = null
+    private var staleJob: Job? = null
+    private val freshness = SampleFreshness(SystemClock::elapsedRealtime)
+    private val sampler = CoalescingSampler(scope) { collectFrame() }
+    private var emittedStale = false
 
     @Volatile private var background = false
     private val wake = Channel<Unit>(Channel.CONFLATED)
@@ -46,8 +51,7 @@ class TelemetryEngine(private val context: Context) {
         private set
     @Volatile var lastSuccessAt: Long = 0L
         private set
-    @Volatile var isStale: Boolean = false
-        private set
+    val isStale: Boolean get() = freshness.isStale(if (background) 9_000L else 3_000L)
 
     private val lock = Any()
     private var freqHist: List<List<Double>> = emptyList()
@@ -66,6 +70,8 @@ class TelemetryEngine(private val context: Context) {
     private val sensorLastEmit = ConcurrentHashMap<Int, Long>()
     private var sensorManager: SensorManager? = null
     private var sensorListener: SensorEventListener? = null
+    private var sensorJob: Job? = null
+    private val sensorSession = ForegroundSensorSession(::startSensors, ::stopSensors)
 
     /** 主线程回调：参数为 type + data Map。 */
     @Volatile var listener: ((String, Any?) -> Unit)? = null
@@ -79,36 +85,31 @@ class TelemetryEngine(private val context: Context) {
             withContext(Dispatchers.Main.immediate) { emitFrame() }
         }
         startHalLoop()
+        staleJob = scope.launch {
+            while (isActive) {
+                if (isStale != emittedStale) emitFrame()
+                delay(500L)
+            }
+        }
         job = scope.launch {
             if (lastSuccessAt == 0L) {
-                val q = withContext(Dispatchers.IO) { runCatching { collector.collectQuick() } }
-                q.getOrNull()?.let {
-                    synchronized(lock) { snapshot = it }
-                    lastSuccessAt = System.currentTimeMillis()
+                collectQuickOrNull()?.let {
+                    synchronized(lock) { if (lastSuccessAt == 0L) snapshot = it }
                     emitFrame()
                 }
             }
             while (isActive) {
-                val started = System.currentTimeMillis()
+                val started = SystemClock.elapsedRealtime()
                 try {
-                    val snap = withContext(Dispatchers.IO) { collector.collect() }
-                    val sampleMs = System.currentTimeMillis() - started
-                    synchronized(lock) {
-                        updateHistLocked(snap)
-                        snapshot = snap.copy(sampleMs = sampleMs)
-                    }
-                    lastSuccessAt = System.currentTimeMillis()
-                    isStale = false
-                    emitFrame()
+                    sampler.sample()
                 } catch (t: Throwable) {
                     if (t is CancellationException) throw t
                     if (BuildConfig.DEBUG) Log.w("MioTelemetry", "collect failed", t)
                 }
-                val elapsed = System.currentTimeMillis() - started
-                isStale = lastSuccessAt > 0L && System.currentTimeMillis() - lastSuccessAt > 3000L
+                val elapsed = SystemClock.elapsedRealtime() - started
                 val interval = if (background) 3000L else 1000L
                 val wait = (interval - elapsed).coerceAtLeast(50)
-                runCatching { withTimeoutOrNull(wait) { wake.receive() } }
+                withTimeoutOrNull(wait) { wake.receive() }
             }
         }
     }
@@ -131,6 +132,8 @@ class TelemetryEngine(private val context: Context) {
     fun stop() {
         job?.cancel(); job = null
         halJob?.cancel(); halJob = null
+        staleJob?.cancel(); staleJob = null
+        sampler.cancel()
         setSensorsActive(false)
     }
 
@@ -142,13 +145,14 @@ class TelemetryEngine(private val context: Context) {
 
     fun setBackground(b: Boolean) {
         background = b
+        sensorSession.setBackground(b)
         if (!b) runCatching { wake.trySend(Unit) }
     }
 
     fun quickRefresh() {
-        scope.launch(Dispatchers.IO) {
-            val q = runCatching { collector.collectQuick() }.getOrNull() ?: return@launch
-            if (System.currentTimeMillis() - lastSuccessAt > 2000) {
+        scope.launch {
+            val q = collectQuickOrNull() ?: return@launch
+            if (freshness.ageMs() > 2000L || lastSuccessAt == 0L) {
                 synchronized(lock) {
                     snapshot = snapshot.copy(
                         battery = q.battery,
@@ -156,26 +160,36 @@ class TelemetryEngine(private val context: Context) {
                         memTotalMB = q.memTotalMB,
                     )
                 }
-                lastSuccessAt = System.currentTimeMillis()
                 emitFrame()
             }
         }
     }
 
-    fun forceRefresh() {
-        scope.launch {
-            val started = System.currentTimeMillis()
-            val snap = withContext(Dispatchers.IO) { runCatching { collector.collect() }.getOrNull() }
-            if (snap != null) {
-                synchronized(lock) {
-                    updateHistLocked(snap)
-                    snapshot = snap.copy(sampleMs = System.currentTimeMillis() - started)
-                }
-                lastSuccessAt = System.currentTimeMillis()
-                isStale = false
-                emitFrame()
-            }
+    suspend fun forceRefresh(): Map<String, Any?> = sampler.sample()
+
+    private suspend fun collectQuickOrNull(): Snapshot? = try {
+        withContext(Dispatchers.IO) { collector.collectQuick() }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        if (BuildConfig.DEBUG) Log.w("MioTelemetry", "quick collect failed", failure)
+        null
+    }
+
+    private suspend fun collectFrame(): Map<String, Any?> {
+        val started = SystemClock.elapsedRealtime()
+        val snap = withContext(Dispatchers.IO) {
+            collector.collect().also { updateCapacityHistory(it) }
         }
+        synchronized(lock) {
+            updateHistLocked(snap)
+            snapshot = snap.copy(sampleMs = SystemClock.elapsedRealtime() - started)
+            lastSuccessAt = System.currentTimeMillis()
+            freshness.completed()
+        }
+        val frame = frameMap()
+        emitFrame(frame)
+        return frame
     }
 
     fun refreshShizuku() {
@@ -233,9 +247,13 @@ class TelemetryEngine(private val context: Context) {
         s.battery.tempC?.let { tempHist = (tempHist + it.toDouble()).takeLast(max) }
         s.gpu.temp0C?.let { gpuTempHist = (gpuTempHist + it.toDouble()).takeLast(max) }
         s.cpuTotalPercent?.let { cpuTotalHist = (cpuTotalHist + it.toDouble()).takeLast(max) }
+    }
+
+    /** File I/O stays on the sample's IO dispatcher, outside the snapshot lock. */
+    private fun updateCapacityHistory(s: Snapshot) {
         runCatching { CapacityHistory.append(System.currentTimeMillis(), s.battery.capacity) }
-        val nowMs = System.currentTimeMillis()
-        if (nowMs - lastCap24Read >= 60_000L) {
+        val nowMs = SystemClock.elapsedRealtime()
+        if (lastCap24Read == 0L || nowMs - lastCap24Read >= 60_000L) {
             lastCap24Read = nowMs
             runCatching {
                 cap24Cache = CapacityHistory.last24h().map { (ts, cap) ->
@@ -247,7 +265,7 @@ class TelemetryEngine(private val context: Context) {
 
     fun frameMap(): Map<String, Any?> = synchronized(lock) {
         val skin = snapshot.thermalAll
-            .filter { it.name.startsWith("skin") && it.tempC != null && it.tempC > 0 }
+            .filter { it.name.startsWith("skin", ignoreCase = true) && it.tempSafe != null }
             .maxByOrNull { it.tempC!! }
         val shell = skin?.let {
             linkedMapOf<String, Any?>(
@@ -262,29 +280,36 @@ class TelemetryEngine(private val context: Context) {
         )
     }
 
-    private fun emitFrame() {
+    private fun emitFrame(frame: Map<String, Any?> = frameMap()) {
+        emittedStale = frame["isStale"] as? Boolean ?: false
         val l = listener ?: return
-        val frame = frameMap()
         l("frame", frame)
     }
 
     // ---------------- 传感器实时采样 ----------------
 
     fun setSensorsActive(active: Boolean) {
-        if (!active) {
-            sensorManager?.let { sm -> sensorListener?.let { runCatching { sm.unregisterListener(it) } } }
-            sensorManager = null
-            sensorListener = null
-            liveSensors = emptyMap()
-            sensorSamples.clear()
-            emitFrame()
-            return
-        }
-        if (sensorManager != null) return
-        val sm = ctx.getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return
+        sensorSession.setRequested(active)
+    }
+
+    private fun stopSensors() {
+        sensorJob?.cancel()
+        sensorJob = null
+        sensorManager?.let { sm -> sensorListener?.let { runCatching { sm.unregisterListener(it) } } }
+        sensorManager = null
+        sensorListener = null
+        liveSensors = emptyMap()
+        sensorSamples.clear()
+        sensorLastEmit.clear()
+        emitFrame()
+    }
+
+    private fun startSensors(): Boolean {
+        if (sensorManager != null) return true
+        val sm = ctx.getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return false
         val listenerObj = object : SensorEventListener {
             override fun onSensorChanged(e: SensorEvent) {
-                val now = System.currentTimeMillis()
+                val now = SystemClock.elapsedRealtime()
                 val prev = sensorLastEmit[e.sensor.type] ?: 0L
                 if (now - prev < 150) return
                 sensorLastEmit[e.sensor.type] = now
@@ -292,18 +317,20 @@ class TelemetryEngine(private val context: Context) {
             }
             override fun onAccuracyChanged(s: Sensor?, a: Int) {}
         }
-        sensorManager = sm
-        sensorListener = listenerObj
+        var registered = false
         runCatching {
             val all = sm.getSensorList(Sensor.TYPE_ALL)
             for (s in all) {
-                // 跳过厂商私有巨型缓冲区类型引发的无效高频注册问题：仅注册常用物理/环境/运动传感器
-                runCatching { sm.registerListener(listenerObj, s, SensorManager.SENSOR_DELAY_NORMAL) }
+                if (runCatching { sm.registerListener(listenerObj, s, SensorManager.SENSOR_DELAY_NORMAL) }
+                        .getOrDefault(false)) registered = true
             }
         }
+        if (!registered) return false
+        sensorManager = sm
+        sensorListener = listenerObj
         // 更新 liveSensors 快照的轻循环（与采样同频 1s，避免每条回调都跨桥发送）
-        scope.launch {
-            while (isActive && sensorManager != null) {
+        sensorJob = scope.launch {
+            while (isActive && sensorManager === sm) {
                 val map = LinkedHashMap<String, List<Double>>()
                 for ((k, v) in sensorSamples) {
                     map[k.toString()] = v.map { it }.toList()
@@ -313,6 +340,7 @@ class TelemetryEngine(private val context: Context) {
                 delay(600L)
             }
         }
+        return true
     }
 
     fun sensorsList(): List<Map<String, Any?>> {

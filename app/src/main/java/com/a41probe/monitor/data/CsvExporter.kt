@@ -11,7 +11,8 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import com.a41probe.monitor.BuildConfig
-import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -24,28 +25,33 @@ import java.util.Locale
  * - 写盘在协程 Dispatchers.IO 执行，结果字符串通过 Flutter BannerHost 原生提示条呈现。
  */
 object CsvExporter {
-    @Volatile private var exporting = false
+    private val exporting = AtomicBoolean(false)
+    data class Document(val name: String, val content: String)
 
     /** RFC4180 引号转义：双引号包裹，内部 `"` → `""`。 */
     fun csvEscape(s: String): String = "\"" + s.replace("\"", "\"\"") + "\""
 
     suspend fun export(ctx: Context, s: Snapshot): String {
-        if (exporting) return "正在导出中，请稍候"
-        exporting = true
+        if (!exporting.compareAndSet(false, true)) return "正在导出中，请稍候"
         try {
-            val sensorSamples = sampleOnceSensors(ctx.applicationContext)
-            val sb = buildCsv(ctx.applicationContext, s, sensorSamples)
-            val name = "Mio-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) + ".csv"
-            return writeToDownloads(ctx.applicationContext, name, sb.toString())
+            val document = prepare(ctx, s)
+            return writeToDownloads(ctx.applicationContext, document.name, document.content)
         } finally {
-            exporting = false
+            exporting.set(false)
         }
+    }
+
+    fun prepare(ctx: Context, s: Snapshot): Document {
+        val samples = sampleOnceSensors(ctx.applicationContext)
+        val content = buildCsv(ctx.applicationContext, s, samples)
+        val name = "Mio-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) + ".csv"
+        return Document(name, content)
     }
 
     /** 一次性短暂采样 5 类传感器（16~350ms 内回调），随后立即注销不耗电。 */
     fun sampleOnceSensors(ctx: Context, waitMs: Long = 350L): Map<Int, FloatArray> {
         val sm = ctx.getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return emptyMap()
-        val sensors = HashMap<Int, FloatArray>()
+        val sensors = ConcurrentHashMap<Int, FloatArray>()
         val wantedTypes = listOf(1, 2, 4, 5, 8) // accel / mag / gyro / light / proximity
         val sensorListeners = ArrayList<SensorEventListener>()
         for (stype in wantedTypes) {
@@ -57,9 +63,12 @@ object CsvExporter {
             runCatching { sm.registerListener(l, sensor, SensorManager.SENSOR_DELAY_UI) }
             sensorListeners.add(l)
         }
-        Thread.sleep(waitMs)
-        sensorListeners.forEach { sm.unregisterListener(it) }
-        return sensors
+        try {
+            Thread.sleep(waitMs)
+        } finally {
+            sensorListeners.forEach { runCatching { sm.unregisterListener(it) } }
+        }
+        return sensors.toMap()
     }
 
     fun writeToDownloads(ctx: Context, name: String, content: String): String {
@@ -69,12 +78,16 @@ object CsvExporter {
                     put(MediaStore.Downloads.DISPLAY_NAME, name)
                     put(MediaStore.Downloads.MIME_TYPE, "text/csv")
                     put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Mio")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
                 }
                 val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                     ?: error("插入下载目录失败")
                 try {
                     ctx.contentResolver.openOutputStream(uri)?.use { it.write(content.toByteArray(Charsets.UTF_8)) }
                         ?: error("写入失败")
+                    ctx.contentResolver.update(uri, ContentValues().apply {
+                        put(MediaStore.Downloads.IS_PENDING, 0)
+                    }, null, null)
                 } catch (t: Throwable) {
                     runCatching { ctx.contentResolver.delete(uri, null, null) }
                     throw t
@@ -98,10 +111,7 @@ object CsvExporter {
                 }
                 "已导出至 下载/Mio/$name"
             } else {
-                val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Mio")
-                dir.mkdirs()
-                File(dir, name).writeText(content)
-                "已导出至 下载/Mio/$name"
+                error("请使用系统文件选择器保存")
             }
         }.getOrElse { "导出失败: ${it.message}" }
     }
@@ -110,21 +120,28 @@ object CsvExporter {
      * 构建完整 CSV 文本（纯函数，不访问 UI，便于 JVM 单测）。
      */
     fun buildCsv(ctx: Context, s: Snapshot, sensors: Map<Int, FloatArray>): String {
+        val manufacturer = Build.MANUFACTURER ?: ""
+        val model = Build.MODEL ?: ""
+        val name = if (model.startsWith(manufacturer, ignoreCase = true)) model else "$manufacturer $model"
+        return buildCsv(s, sensors, name, "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+    }
+
+    internal fun buildCsv(
+        s: Snapshot, sensors: Map<Int, FloatArray>, deviceName: String, version: String,
+        now: Long = System.currentTimeMillis(),
+    ): String {
         val sb = StringBuilder()
         val b = s.battery
         val f1 = Locale.US
-        sb.append("﻿")
+        sb.append('\uFEFF')
         fun csv(s: String): String = csvEscape(s)
         sb.append("# META\n")
         sb.append("key,value,unit\n")
         fun row(k: String, v: String, u: String = "") = sb.append("${csv(k)},${csv(v)},${csv(u)}\n")
-        row("meta.exported_at", SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).format(Date()))
-        row("meta.exported_epoch_ms", System.currentTimeMillis().toString())
-        val man = Build.MANUFACTURER ?: ""
-        val model = Build.MODEL ?: ""
-        val devName = if (model.startsWith(man, ignoreCase = true)) model else "$man $model"
-        row("meta.device", devName)
-        row("meta.app_version", BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")")
+        row("meta.exported_at", SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).format(Date(now)))
+        row("meta.exported_epoch_ms", now.toString())
+        row("meta.device", deviceName)
+        row("meta.app_version", version)
 
         sb.append("# RAW - readings as read (raw unit / no conversion / no filter)\n")
         sb.append("key,value,raw_unit,source\n")
@@ -178,7 +195,7 @@ object CsvExporter {
         fun ren(k: String, v: String, u: String, pg: String) = sb.append("${csv(k)},${csv(v)},${csv(u)},${csv(pg)}\n")
         ren("battery.capacity", b.capacity?.toString() ?: "", "%", "仪表盘/电池")
         ren("battery.power_battery", b.powerShown?.let { "%.1f".format(f1, it) } ?: "", "W", "仪表盘/电池")
-        ren("battery.power_shown", (b.inputPowerW ?: b.powerShown)?.let { "%.1f".format(f1, it) } ?: "", "W", "电池")
+        ren("battery.power_shown", b.uiPowerW?.let { "%.1f".format(f1, it) } ?: "", "W", "电池")
         ren("battery.charge_mode", b.chargeMode, "", "电池")
         ren("battery.voltage", b.voltage?.let { "%.1f".format(f1, it) } ?: "", "V", "电池")
         ren("battery.current", b.currentDisplay?.let { "%.1f".format(f1, it) } ?: "", "A", "电池")

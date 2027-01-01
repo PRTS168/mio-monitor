@@ -1,6 +1,8 @@
 package com.a41probe.monitor.data
 
 import android.content.Context
+import android.os.Build
+import android.os.PowerManager
 
 /**
  * 独立采集器：把"一帧完整 [Snapshot]"的采集与差分状态从 ViewModel 抽出，
@@ -35,14 +37,17 @@ class SnapshotCollector(private val ctx: Context) {
      * 冷启动首帧先推给 UI，不等 Shizuku 绑定 / 串行 transact / dumpsys；
      * 提权数据（CPU 占用 / 结温 / 热区）在首次完整 [collect] 后自然补上。
      */
-    fun collectQuick(): Snapshot = runCatching {
+    fun collectQuick(): Snapshot {
         val battery = BatteryReader.read(ctx, null, false)
-        Snapshot(
+        val status = frameworkThermalStatus()
+        return Snapshot(
             battery = battery,
             memTotalMB = SysReader.memTotalMB(),
             mem = SysReader.memInfo(),
+            thermalStatus = status,
+            thermalStatusSource = status?.let { "powerManager" },
         )
-    }.getOrElse { Snapshot() }
+    }
 
     fun collect(halSync: Boolean = false): Snapshot {
         val shizukuOn = shizukuOn()
@@ -84,25 +89,6 @@ class SnapshotCollector(private val ctx: Context) {
             perCore = diffCores(bulk.coreStats)
             procStatRaw = bulk.stat
             coreStatRaw = bulk.coreStats
-            // v0.28.1: GPU 热区名/编号随平台而异（A41=gpuss-0/1；SM8750 等新平台可能是
-            // gpuss-N 或 gpu*），精确匹配 gpuss-0/1 在 iQOO 上一个都取不到 → GPU 页全空。
-            // 改为：过滤所有 GPU 热区、只留有有效读数者、按名排序取前两个。
-            val gpuZones = bulk.zones.filter {
-                val n = it.name.lowercase()
-                n.startsWith("gpuss") || n == "gpu" || n.startsWith("gpu")
-            }.mapNotNull { z -> Units.safeTemp(z.tempC)?.let { z } }.sortedBy { it.name }
-            val hasGpuZone = bulk.zones.any {
-                val n = it.name.lowercase(); n.startsWith("gpu")
-            }
-            gpu = gpu.copy(
-                temp0C = gpuZones.getOrNull(0)?.tempC,
-                temp1C = gpuZones.getOrNull(1)?.tempC,
-                tempState = when {
-                    gpuZones.isNotEmpty() -> DataState.OK
-                    hasGpuZone -> DataState.NEED_PRIV
-                    else -> DataState.UNAVAILABLE
-                },
-            )
         } else {
             val now = System.currentTimeMillis()
             thermalAll = if (now < noPrivUntil) emptyList() else {
@@ -129,6 +115,24 @@ class SnapshotCollector(private val ctx: Context) {
                 if (halSync) ThermalHalReader.get(halExec) else ThermalHalReader.cachedOnly()
             else -> null
         }
+        val frameworkStatus = frameworkThermalStatus()
+        val thermalStatus = frameworkStatus ?: hal?.status
+        val temperatureZones = ThermalSemantics.temperatureZones(thermalAll, hal)
+        if (bulk != null) {
+            // GPU pages, history and exports use the same type-filtered zones as the sensor list.
+            // Keep vendor GPU names generic; their indices vary across platforms.
+            val namedGpuZones = temperatureZones.filter { it.name.startsWith("gpu", ignoreCase = true) }
+            val gpuZones = namedGpuZones.filter { it.tempSafe != null }.sortedBy { it.name }
+            gpu = gpu.copy(
+                temp0C = gpuZones.getOrNull(0)?.tempC,
+                temp1C = gpuZones.getOrNull(1)?.tempC,
+                tempState = when {
+                    gpuZones.isNotEmpty() -> DataState.OK
+                    namedGpuZones.isNotEmpty() -> DataState.NEED_PRIV
+                    else -> DataState.UNAVAILABLE
+                },
+            )
+        }
 
         return Snapshot(
             battery = battery,
@@ -137,8 +141,8 @@ class SnapshotCollector(private val ctx: Context) {
             loadStr = load,
             memTotalMB = memTotal,
             mem = memInfo,
-            thermalAll = thermalAll,
-            thermalTop = ThermalReader.topN(thermalAll.filter { it.name != "tof-therm" }, 8),
+            thermalAll = temperatureZones,
+            thermalTop = ThermalReader.topN(temperatureZones, 8),
             cpuTotalPercent = cpuTotal,
             corePercent = perCore,
             procStat = procStatRaw,
@@ -146,13 +150,25 @@ class SnapshotCollector(private val ctx: Context) {
             governor = CpuReader.governor(),
             cooling = bulk?.cooling ?: emptyList(),
             halTemps = hal?.temps ?: emptyList(),
-            thermalStatus = hal?.status,
+            thermalStatus = thermalStatus,
+            thermalStatusSource = when {
+                frameworkStatus != null -> "powerManager"
+                thermalStatus != null -> "thermalservice"
+                else -> null
+            },
             thresholds = hal?.thresholds ?: emptyList(),
             shizukuActive = shizukuOn,
             shizukuServiceUp = ShizukuBridge.active,
             shizukuAuthorized = ShizukuBridge.active && ShizukuBridge.authorized,
             rootAvailable = RootBridge.available,
         )
+    }
+
+    /** Public thermal pressure status is available without shell/root on Android 10+. */
+    private fun frameworkThermalStatus(): Int? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        return runCatching { ctx.getSystemService(PowerManager::class.java)?.currentThermalStatus }
+            .getOrNull()?.takeIf { it in 0..6 }
     }
 
     /** /proc/stat 首行差分：total = 全部字段和，idle = idle+iowait */

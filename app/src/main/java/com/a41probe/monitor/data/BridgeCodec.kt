@@ -132,6 +132,7 @@ object BridgeCodec {
             "memTotalMB" to s.memTotalMB,
             "governor" to s.governor,
             "thermalStatus" to s.thermalStatus,
+            "thermalStatusSource" to s.thermalStatusSource,
             "cpuTotalPercent" to s.cpuTotalPercent,
             "corePercent" to s.corePercent.toAnyList(),
             "shizukuActive" to s.shizukuActive,

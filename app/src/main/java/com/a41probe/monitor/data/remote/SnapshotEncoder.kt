@@ -166,7 +166,7 @@ object SnapshotEncoder {
     }
 
     private fun putD(o: JSONObject, k: String, v: Double?) {
-        if (v == null) o.put(k, JSONObject.NULL) else o.put(k, v)
+        if (v == null || !v.isFinite()) o.put(k, JSONObject.NULL) else o.put(k, v)
     }
     private fun putI(o: JSONObject, k: String, v: Int?) {
         if (v == null) o.put(k, JSONObject.NULL) else o.put(k, v)

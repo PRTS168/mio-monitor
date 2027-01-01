@@ -5,6 +5,7 @@ import 'package:prism_ui/prism_ui.dart';
 
 import '../bridge/mio_bridge.dart';
 import '../state/mio_store.dart';
+import '../ui/mio_store_builder.dart';
 import '../ui/mio_widgets.dart';
 
 /// CPU 独立专页（分支 CpuScreen 布局）：
@@ -14,11 +15,7 @@ import '../ui/mio_widgets.dart';
 /// 4. 频率停留 time_in_state 柱图（簇切换胶囊 + 当前频率高亮）
 /// 5. 调度与限频卡（governor、各簇上限、降频事件）
 class CpuPage extends StatefulWidget {
-  const CpuPage({
-    super.key,
-    required this.store,
-    required this.onOpenSettings,
-  });
+  const CpuPage({super.key, required this.store, required this.onOpenSettings});
 
   final MioStore store;
   final VoidCallback onOpenSettings;
@@ -59,15 +56,31 @@ class _CpuPageState extends State<CpuPage> {
       <int, List<Map<String, dynamic>>>{};
   Timer? _tisTimer;
   int _tisReq = 0;
+  bool _sampling = true;
 
   @override
   void initState() {
     super.initState();
-    _tisCore = asInt(widget.store.cores.isNotEmpty ? widget.store.cores.first['index'] : 0) ?? 0;
+    _tisCore =
+        asInt(
+          widget.store.cores.isNotEmpty ? widget.store.cores.first['index'] : 0,
+        ) ??
+        0;
     unawaited(_loadTis());
     _tisTimer = Timer.periodic(const Duration(seconds: 3), (_) {
-      if (mounted) unawaited(_loadTis());
+      if (mounted && _sampling) unawaited(_loadTis());
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final active =
+        PageActivityScope.isActiveOf(context) &&
+        (ModalRoute.of(context)?.isCurrent ?? true);
+    final resumed = active && !_sampling;
+    _sampling = active;
+    if (resumed) unawaited(_loadTis());
   }
 
   Future<void> _loadTis() async {
@@ -104,34 +117,52 @@ class _CpuPageState extends State<CpuPage> {
       final idx = asInt(m['index']) ?? i;
       final role = m['colorRole']?.toString() ?? '';
       final clLabel = m['clusterLabel']?.toString() ?? _shortCluster(role);
-      out.add(_CoreItem(
-        index: idx,
-        clusterIdx: asInt(m['cluster']) ?? 0,
-        clusterLabel: clLabel,
-        shortLabel: _shortCluster(clLabel),
-        role: role,
-        color: mioRoleColor(context, role, fallbackIndex: asInt(m['cluster']) ?? i),
-        freqMHz: asDouble(m['freqMHz'])?.toInt(),
-        maxMHz: asDouble(m['maxMHz'])?.toInt(),
-        busy: i < corePct.length ? asDouble(corePct[i]) : asDouble(m['busyPercent']),
-        hist: i < histFreq.length
-            ? [for (final v in asList(histFreq[i])) asDouble(v)?.toDouble() ?? 0.0]
-            : const <double>[],
-      ));
+      out.add(
+        _CoreItem(
+          index: idx,
+          clusterIdx: asInt(m['cluster']) ?? 0,
+          clusterLabel: clLabel,
+          shortLabel: _shortCluster(clLabel),
+          role: role,
+          color: mioRoleColor(
+            context,
+            role,
+            fallbackIndex: asInt(m['cluster']) ?? i,
+          ),
+          freqMHz: asDouble(m['freqMHz'])?.toInt(),
+          maxMHz: asDouble(m['maxMHz'])?.toInt(),
+          busy: i < corePct.length
+              ? asDouble(corePct[i])
+              : asDouble(m['busyPercent']),
+          hist: i < histFreq.length
+              ? [
+                  for (final v in asList(histFreq[i]))
+                    asDouble(v)?.toDouble() ?? 0.0,
+                ]
+              : const <double>[],
+        ),
+      );
     }
     return out;
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      MioStoreBuilder(store: widget.store, builder: _buildBody);
+
+  Widget _buildBody(BuildContext context) {
     final scheme = context.colorScheme;
     final store = widget.store;
     final f = store.frame;
-    final auth = store.shizukuAuthorized || store.shizukuActive || store.rootAvailable;
+    final auth =
+        store.shizukuAuthorized || store.shizukuActive || store.rootAvailable;
     final cores = _buildCores();
     final cpuTotal = asDouble(f['cpuTotalPercent']);
     final cpuHist = store.histDoubles('cpuTotal');
-    final maxFreq = cores.fold<int>(1000, (a, c) => (c.maxMHz ?? 0) > a ? (c.maxMHz ?? 0) : a);
+    final maxFreq = cores.fold<int>(
+      1000,
+      (a, c) => (c.maxMHz ?? 0) > a ? (c.maxMHz ?? 0) : a,
+    );
 
     // Cluster aggregation
     final clMap = <int, _CoreItem>{};
@@ -161,22 +192,12 @@ class _CpuPageState extends State<CpuPage> {
       title: 'CPU',
       store: store,
       useShellTopBar: true,
+      onRefresh: () => store.refresh(force: true),
       children: [
-        PageTitleHeader(
-          title: 'CPU 核心',
-          subtitle: '占用 · 频率 · 档位 · 调度',
-          artAsset: 'mio_cpu.png',
-          showArtwork: store.showArtwork,
-        ),
-
         // ① 总占用
         SectionCard(
           title: 'CPU 总占用',
           subtitle: 'proc/stat 差分',
-          trailing: TagBadge(
-            label: store.rootAvailable ? 'R' : (auth ? 'S' : '免提权'),
-            color: store.rootAvailable ? const Color(0xFFE8930C) : (auth ? scheme.primary : scheme.onSurfaceVariant),
-          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -184,12 +205,18 @@ class _CpuPageState extends State<CpuPage> {
                 label: '总占用',
                 value: cpuTotal == null ? '—' : cpuTotal.toStringAsFixed(1),
                 unit: '%',
-                sub: auth ? '全核心实时占用' : '需 Shizuku · 授权后显示总占用',
-                color: scheme.primary,
+                sub: auth ? null : '授权后可读取 CPU 占用',
+                color: scheme.onSurface,
                 valueFontSize: 38,
               ),
               const SizedBox(height: 12),
-              mioSparkline(values: cpuHist, color: scheme.primary, minScale: 100, capacity: 60, revision: store.frameTick),
+              mioSparkline(
+                values: cpuHist,
+                color: scheme.onSurface,
+                minScale: 100,
+                capacity: 60,
+                revision: store.frameTick,
+              ),
             ],
           ),
         ),
@@ -210,7 +237,12 @@ class _CpuPageState extends State<CpuPage> {
                 const SizedBox(height: 10),
               ],
               if (cores.isEmpty)
-                Text('正在读取核心频率…', style: AppTextStyle.footnote.of(context).copyWith(color: scheme.onSurfaceVariant))
+                Text(
+                  '正在读取核心频率…',
+                  style: AppTextStyle.footnote
+                      .of(context)
+                      .copyWith(color: scheme.onSurfaceVariant),
+                )
               else
                 for (final c in cores)
                   BarRow(
@@ -224,8 +256,12 @@ class _CpuPageState extends State<CpuPage> {
                   ),
               _LegendWrap(colors: roles),
               const SizedBox(height: 4),
-              Text('同簇共享频率域（DVFS）· 同簇核心频率始终一致',
-                  style: AppTextStyle.caption2.of(context).copyWith(color: scheme.onSurfaceVariant)),
+              Text(
+                '同簇核心共享频率域',
+                style: AppTextStyle.caption2
+                    .of(context)
+                    .copyWith(color: scheme.onSurfaceVariant),
+              ),
             ],
           ),
         ),
@@ -234,7 +270,6 @@ class _CpuPageState extends State<CpuPage> {
         SectionCard(
           title: '分核占用',
           subtitle: auth ? 'proc/stat · 实时' : null,
-          trailing: TagBadge(label: 'S', color: auth ? scheme.primary : scheme.onSurfaceVariant),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -242,30 +277,47 @@ class _CpuPageState extends State<CpuPage> {
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('需 Shizuku · 授权后显示每核占用',
-                        style: AppTextStyle.footnote.of(context).copyWith(color: scheme.onSurfaceVariant)),
+                    Text(
+                      '授权后可读取分核占用',
+                      style: AppTextStyle.footnote
+                          .of(context)
+                          .copyWith(color: scheme.onSurfaceVariant),
+                    ),
                     const SizedBox(height: 10),
                     PressSurface(
-                      fill: scheme.primary.opacity10,
+                      fill: scheme.onSurface.opacity10,
                       shape: AppShape.all(12),
                       onPressed: widget.onOpenSettings,
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                        child: Text('前往设置授权',
-                            style: AppTextStyle.footnote.of(context, emphasized: true).copyWith(color: scheme.primary)),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        child: Text(
+                          '前往设置授权',
+                          style: AppTextStyle.footnote
+                              .of(context, emphasized: true)
+                              .copyWith(color: scheme.onSurface),
+                        ),
                       ),
                     ),
                   ],
                 )
               else if (cores.every((c) => c.busy == null))
-                Text('内核未开放分核占用差分节点',
-                    style: AppTextStyle.footnote.of(context).copyWith(color: scheme.onSurfaceVariant))
+                Text(
+                  '内核未开放分核占用差分节点',
+                  style: AppTextStyle.footnote
+                      .of(context)
+                      .copyWith(color: scheme.onSurfaceVariant),
+                )
               else
                 for (final c in cores)
                   BarRow(
                     name: 'C${c.index} · ${c.shortLabel}',
                     frac: (c.busy ?? 0) / 100,
-                    value: c.busy == null ? '—' : '${c.busy!.toStringAsFixed(0)}%',
+                    value: c.busy == null
+                        ? '—'
+                        : '${c.busy!.toStringAsFixed(0)}%',
                     color: c.color,
                     nameWidth: 106,
                   ),
@@ -288,7 +340,9 @@ class _CpuPageState extends State<CpuPage> {
                     children: [
                       for (final c in cores) ...[
                         PressSurface(
-                          fill: c.index == _tisCore ? scheme.primary.opacity15 : scheme.onSurface.opacity10,
+                          fill: c.index == _tisCore
+                              ? scheme.onSurface.opacity15
+                              : scheme.onSurface.opacity10,
                           shape: AppShape.all(14),
                           onPressed: () {
                             if (_tisCore == c.index) return;
@@ -298,11 +352,19 @@ class _CpuPageState extends State<CpuPage> {
                             unawaited(_loadTis());
                           },
                           child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 5,
+                            ),
                             child: Text(
                               'cpu${c.index}',
-                              style: AppTextStyle.caption1.of(context, emphasized: c.index == _tisCore)
-                                  .copyWith(color: c.index == _tisCore ? scheme.primary : scheme.onSurfaceVariant),
+                              style: AppTextStyle.caption1
+                                  .of(context, emphasized: c.index == _tisCore)
+                                  .copyWith(
+                                    color: c.index == _tisCore
+                                        ? scheme.onSurface
+                                        : scheme.onSurfaceVariant,
+                                  ),
                             ),
                           ),
                         ),
@@ -321,9 +383,12 @@ class _CpuPageState extends State<CpuPage> {
                           child: Padding(
                             padding: const EdgeInsets.symmetric(vertical: 24),
                             child: Center(
-                              child: Text('正在读取该核心的频率驻留…',
-                                  style: AppTextStyle.footnote.of(context)
-                                      .copyWith(color: scheme.onSurfaceVariant)),
+                              child: Text(
+                                '正在读取该核心的频率驻留…',
+                                style: AppTextStyle.footnote
+                                    .of(context)
+                                    .copyWith(color: scheme.onSurfaceVariant),
+                              ),
                             ),
                           ),
                         )
@@ -341,28 +406,63 @@ class _CpuPageState extends State<CpuPage> {
                                     for (final r in tis) ...[
                                       Expanded(
                                         child: Column(
-                                          mainAxisAlignment: MainAxisAlignment.end,
+                                          mainAxisAlignment:
+                                              MainAxisAlignment.end,
                                           children: [
                                             Text(
                                               '${((asDouble(r['ratio']) ?? 0) * 100).toStringAsFixed((asDouble(r['ratio']) ?? 0) > 0.1 ? 0 : 1)}',
-                                              style: AppTextStyle.caption2.of(context)
-                                                  .copyWith(color: scheme.onSurfaceVariant, fontSize: 9),
+                                              style: AppTextStyle.caption2
+                                                  .of(context)
+                                                  .copyWith(
+                                                    color:
+                                                        scheme.onSurfaceVariant,
+                                                    fontSize: 9,
+                                                  ),
                                             ),
                                             const SizedBox(height: 2),
                                             Expanded(
                                               child: LayoutBuilder(
                                                 builder: (context, cons) {
-                                                  final ratio = ((asDouble(r['ratio']) ?? 0) / tisMaxRatio).clamp(0.0, 1.0);
-                                                  final h = (cons.maxHeight * ratio).clamp(3.0, cons.maxHeight);
-                                                  final isCur = (asDouble(r['freqMHz'])?.toInt() ?? 0) == currentTisFreq && currentTisFreq > 0;
+                                                  final ratio =
+                                                      ((asDouble(r['ratio']) ??
+                                                                  0) /
+                                                              tisMaxRatio)
+                                                          .clamp(0.0, 1.0);
+                                                  final h =
+                                                      (cons.maxHeight * ratio)
+                                                          .clamp(
+                                                            3.0,
+                                                            cons.maxHeight,
+                                                          );
+                                                  final isCur =
+                                                      (asDouble(
+                                                                r['freqMHz'],
+                                                              )?.toInt() ??
+                                                              0) ==
+                                                          currentTisFreq &&
+                                                      currentTisFreq > 0;
                                                   return Align(
-                                                    alignment: Alignment.bottomCenter,
+                                                    alignment:
+                                                        Alignment.bottomCenter,
                                                     child: Container(
                                                       height: h,
-                                                      margin: const EdgeInsets.symmetric(horizontal: 1.5),
+                                                      margin:
+                                                          const EdgeInsets.symmetric(
+                                                            horizontal: 1.5,
+                                                          ),
                                                       decoration: BoxDecoration(
-                                                        color: isCur ? scheme.primary : scheme.primary.opacity30,
-                                                        borderRadius: const BorderRadius.vertical(top: Radius.circular(3)),
+                                                        color: isCur
+                                                            ? scheme.onSurface
+                                                            : scheme
+                                                                  .onSurface
+                                                                  .opacity30,
+                                                        borderRadius:
+                                                            const BorderRadius.vertical(
+                                                              top:
+                                                                  Radius.circular(
+                                                                    3,
+                                                                  ),
+                                                            ),
                                                       ),
                                                     ),
                                                   );
@@ -386,16 +486,22 @@ class _CpuPageState extends State<CpuPage> {
                                         textAlign: TextAlign.center,
                                         maxLines: 1,
                                         overflow: TextOverflow.clip,
-                                        style: AppTextStyle.caption2.of(context)
-                                            .copyWith(color: scheme.onSurfaceVariant, fontSize: 9),
+                                        style: AppTextStyle.caption2
+                                            .of(context)
+                                            .copyWith(
+                                              color: scheme.onSurfaceVariant,
+                                              fontSize: 9,
+                                            ),
                                       ),
                                     ),
                                 ],
                               ),
                               const SizedBox(height: 8),
                               Text(
-                                '当前 ${currentTisFreq > 0 ? '$currentTisFreq MHz' : '—'} 高亮 · 上为驻留百分比 · 下为 MHz',
-                                style: AppTextStyle.caption2.of(context).copyWith(color: scheme.onSurfaceVariant),
+                                '当前 ${currentTisFreq > 0 ? '$currentTisFreq MHz' : '—'} · 横轴 MHz，纵轴 %',
+                                style: AppTextStyle.caption2
+                                    .of(context)
+                                    .copyWith(color: scheme.onSurfaceVariant),
                               ),
                             ],
                           ),
@@ -410,7 +516,10 @@ class _CpuPageState extends State<CpuPage> {
           title: '调度与限频',
           child: Column(
             children: [
-              InfoRow(label: 'governor', value: f['governor']?.toString() ?? '—'),
+              InfoRow(
+                label: 'governor',
+                value: f['governor']?.toString() ?? '—',
+              ),
               for (final e in clMap.entries)
                 InfoRow(
                   label: '${e.value.shortLabel} 上限',
@@ -418,9 +527,11 @@ class _CpuPageState extends State<CpuPage> {
                 ),
               InfoRow(
                 label: '降频事件',
-                value: (asInt(f['thermalStatus']) ?? 0) >= 2
+                value: asInt(f['thermalStatus']) == null
+                    ? '未知'
+                    : asInt(f['thermalStatus'])! >= 2
                     ? '热限频中'
-                    : (store.battery['isCharging'] == true ? '限频中（快充）' : '无'),
+                    : '未报告热限频',
               ),
             ],
           ),
@@ -451,10 +562,18 @@ class _LegendWrap extends StatelessWidget {
                 Container(
                   width: 8,
                   height: 8,
-                  decoration: BoxDecoration(color: e.value, shape: BoxShape.circle),
+                  decoration: BoxDecoration(
+                    color: e.value,
+                    shape: BoxShape.circle,
+                  ),
                 ),
                 const SizedBox(width: 4),
-                Text(e.key, style: AppTextStyle.caption2.of(context).copyWith(color: context.colorScheme.onSurfaceVariant)),
+                Text(
+                  e.key,
+                  style: AppTextStyle.caption2
+                      .of(context)
+                      .copyWith(color: context.colorScheme.onSurfaceVariant),
+                ),
               ],
             ),
         ],

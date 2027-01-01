@@ -49,17 +49,11 @@ void main() {
       expect(serifTheme.bodyTextStyle.fontFamily, 'MioNotoSerifSC');
       expect(serifTheme.displayTextStyle.fontFamily, 'MioNotoSerifSC');
 
-      store.prefs = <String, dynamic>{
-        ...store.prefs,
-        'fontStyle': 'kai',
-      };
+      store.prefs = <String, dynamic>{...store.prefs, 'fontStyle': 'kai'};
       final kaiTheme = mioThemeDataOf(Brightness.light, store);
       expect(kaiTheme.bodyTextStyle.fontFamily, 'MioLXGWWenKai');
 
-      store.prefs = <String, dynamic>{
-        ...store.prefs,
-        'fontStyle': 'mono',
-      };
+      store.prefs = <String, dynamic>{...store.prefs, 'fontStyle': 'mono'};
       final monoTheme = mioThemeDataOf(Brightness.light, store);
       expect(monoTheme.bodyTextStyle.fontFamily, 'MioJetBrainsMono');
       expect(
@@ -67,10 +61,7 @@ void main() {
         contains('MioNotoSansSC'),
       );
 
-      store.prefs = <String, dynamic>{
-        ...store.prefs,
-        'fontStyle': 'system',
-      };
+      store.prefs = <String, dynamic>{...store.prefs, 'fontStyle': 'system'};
       final systemTheme = mioThemeDataOf(Brightness.light, store);
       expect(systemTheme.bodyTextStyle.fontFamily, isNot('MioLXGWWenKai'));
     });
@@ -83,39 +74,49 @@ void main() {
       MioHaptics.resetForTest();
       calls = <MethodCall>[];
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
-        if (call.method == 'HapticFeedback.vibrate') {
-          calls.add(call);
-        }
-        return null;
-      });
+          .setMockMethodCallHandler(MioHaptics.nativeChannel, (call) async {
+            if (call.method == 'pulse') {
+              calls.add(call);
+            }
+            return null;
+          });
     });
 
     tearDown(() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(SystemChannels.platform, null);
+          .setMockMethodCallHandler(MioHaptics.nativeChannel, null);
       MioHaptics.resetForTest();
     });
 
     test('maps the vocabulary to typed platform feedback', () async {
       await MioHaptics.selection();
-      expect(calls.last.arguments, 'HapticFeedbackType.selectionClick');
+      expect(calls.last.arguments, <String, Object?>{
+        'type': 'HapticFeedbackType.selectionClick',
+      });
       MioHaptics.resetForTest();
 
       await MioHaptics.toggle();
-      expect(calls.last.arguments, 'HapticFeedbackType.lightImpact');
+      expect(calls.last.arguments, <String, Object?>{
+        'type': 'HapticFeedbackType.lightImpact',
+      });
       MioHaptics.resetForTest();
 
       await MioHaptics.refresh();
-      expect(calls.last.arguments, 'HapticFeedbackType.mediumImpact');
+      expect(calls.last.arguments, <String, Object?>{
+        'type': 'HapticFeedbackType.mediumImpact',
+      });
       MioHaptics.resetForTest();
 
       await MioHaptics.confirm();
-      expect(calls.last.arguments, 'HapticFeedbackType.mediumImpact');
+      expect(calls.last.arguments, <String, Object?>{
+        'type': 'HapticFeedbackType.mediumImpact',
+      });
       MioHaptics.resetForTest();
 
       await MioHaptics.warning();
-      expect(calls.last.arguments, 'HapticFeedbackType.heavyImpact');
+      expect(calls.last.arguments, <String, Object?>{
+        'type': 'HapticFeedbackType.heavyImpact',
+      });
       expect(calls, hasLength(5));
     });
 

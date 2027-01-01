@@ -4,7 +4,8 @@ import 'package:prism_ui/prism_ui.dart';
 
 import 'mio_haptics.dart';
 
-final GlobalKey<NavigatorState> mioRootNavigatorKey = GlobalKey<NavigatorState>();
+final GlobalKey<NavigatorState> mioRootNavigatorKey =
+    GlobalKey<NavigatorState>();
 
 BuildContext? get _rootCtx => mioRootNavigatorKey.currentContext;
 
@@ -17,14 +18,16 @@ void showMioBanner(
   if (message.trim().isEmpty) return;
   final ctx = _rootCtx;
   if (ctx == null) return;
-  if (level == BannerLevel.warning) {
+  if (level == BannerLevel.warning || level == BannerLevel.error) {
     MioHaptics.warning();
   } else if (level == BannerLevel.success) {
     MioHaptics.success();
   }
   BannerHost.maybeOf(ctx)?.show(
     message,
-    level: level,
+    // Routine confirmations keep the plain glass surface. Reserve tinted
+    // banners for a warning or an error, while retaining success haptics.
+    level: level == BannerLevel.success ? BannerLevel.info : level,
     onTap: onTap,
   );
 }
@@ -57,6 +60,7 @@ Future<void> showMioAlert(
   final ctx = _rootCtx;
   if (ctx == null) return;
   final nav = Navigator.of(ctx, rootNavigator: true);
+  var closed = false;
   await showFloatingDialog<void>(
     context: nav.context,
     child: AlertDialog(
@@ -64,6 +68,8 @@ Future<void> showMioAlert(
       actions: [
         TextButton(
           onPressed: () {
+            if (closed) return;
+            closed = true;
             MioHaptics.selection();
             nav.pop();
           },
@@ -79,15 +85,14 @@ Future<void> showMioAlert(
                   if (message != null)
                     SelectableText(
                       message,
-                      style: AppTextStyle.subheadline.of(dialogCtx).copyWith(
+                      style: AppTextStyle.subheadline
+                          .of(dialogCtx)
+                          .copyWith(
                             color: dialogCtx.colorScheme.onSurfaceVariant,
                             height: 1.45,
                           ),
                     ),
-                  if (child != null) ...[
-                    const SizedBox(height: 12),
-                    child,
-                  ],
+                  if (child != null) ...[const SizedBox(height: 12), child],
                 ],
               ),
             )
@@ -105,9 +110,9 @@ Future<bool> showMioConfirm(
 }) async {
   final ctx = _rootCtx;
   if (ctx == null) return false;
-  var result = false;
   final nav = Navigator.of(ctx, rootNavigator: true);
-  await showFloatingDialog<void>(
+  var closed = false;
+  final result = await showFloatingDialog<bool>(
     context: nav.context,
     child: Builder(
       builder: (dialogCtx) {
@@ -116,7 +121,9 @@ Future<bool> showMioConfirm(
           destructive: destructive,
           child: Text(
             message,
-            style: AppTextStyle.subheadline.of(dialogCtx).copyWith(
+            style: AppTextStyle.subheadline
+                .of(dialogCtx)
+                .copyWith(
                   color: dialogCtx.colorScheme.onSurfaceVariant,
                   height: 1.45,
                 ),
@@ -124,20 +131,29 @@ Future<bool> showMioConfirm(
           actions: [
             TextButton(
               onPressed: () {
+                if (closed ||
+                    !dialogCtx.mounted ||
+                    ModalRoute.of(dialogCtx)?.isCurrent != true)
+                  return;
+                closed = true;
                 MioHaptics.selection();
-                nav.pop();
+                nav.pop(false);
               },
               child: Text(cancelText),
             ),
             FilledButton(
               onPressed: () {
-                result = true;
+                if (closed ||
+                    !dialogCtx.mounted ||
+                    ModalRoute.of(dialogCtx)?.isCurrent != true)
+                  return;
+                closed = true;
                 if (destructive) {
                   MioHaptics.warning();
                 } else {
                   MioHaptics.confirm();
                 }
-                nav.pop();
+                nav.pop(true);
               },
               child: Text(confirmText),
             ),
@@ -146,12 +162,16 @@ Future<bool> showMioConfirm(
       },
     ),
   );
-  return result;
+  return result ?? false;
 }
 
 Future<void> copyMioText(String text, [String tip = '已复制到剪贴板']) async {
-  await Clipboard.setData(ClipboardData(text: text));
-  showMioBanner(tip, level: BannerLevel.success);
+  try {
+    await Clipboard.setData(ClipboardData(text: text));
+    showMioBanner(tip, level: BannerLevel.success);
+  } on Exception {
+    showMioBanner('复制失败，请重试', level: BannerLevel.warning);
+  }
 }
 
 /// Push a secondary full-screen page onto the root PrismApp Navigator so it
@@ -159,5 +179,6 @@ Future<void> copyMioText(String text, [String tip = '已复制到剪贴板']) as
 Future<T?> mioPushFullPage<T>(Widget page) {
   final ctx = mioRootNavigatorKey.currentContext;
   if (ctx == null) return Future<T?>.value(null);
+  MioHaptics.selection();
   return BaseNavigator.push<T>(ctx, page);
 }
