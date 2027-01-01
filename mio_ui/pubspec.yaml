@@ -24,6 +24,35 @@ flutter:
   assets:
     - assets/art/
     - assets/licenses/
+  fonts:
+    - family: MioNotoSansSC
+      fonts:
+        - asset: assets/fonts/NotoSansSC-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/NotoSansSC-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/NotoSansSC-Bold.ttf
+          weight: 700
+    - family: MioNotoSerifSC
+      fonts:
+        - asset: assets/fonts/NotoSerifSC-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/NotoSerifSC-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/NotoSerifSC-Bold.ttf
+          weight: 700
+    - family: MioLXGWWenKai
+      fonts:
+        - asset: assets/fonts/LXGWWenKai-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/LXGWWenKai-SemiBold.ttf
+          weight: 600
+    - family: MioJetBrainsMono
+      fonts:
+        - asset: assets/fonts/JetBrainsMono-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/JetBrainsMono-Bold.ttf
+          weight: 700
   module:
     androidX: true
     androidPackage: com.a41probe.mio_ui

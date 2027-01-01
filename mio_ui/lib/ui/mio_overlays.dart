@@ -2,6 +2,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
 
+import 'mio_haptics.dart';
+
 final GlobalKey<NavigatorState> mioRootNavigatorKey = GlobalKey<NavigatorState>();
 
 BuildContext? get _rootCtx => mioRootNavigatorKey.currentContext;
@@ -15,6 +17,11 @@ void showMioBanner(
   if (message.trim().isEmpty) return;
   final ctx = _rootCtx;
   if (ctx == null) return;
+  if (level == BannerLevel.warning) {
+    MioHaptics.warning();
+  } else if (level == BannerLevel.success) {
+    MioHaptics.success();
+  }
   BannerHost.maybeOf(ctx)?.show(
     message,
     level: level,
@@ -56,7 +63,10 @@ Future<void> showMioAlert(
       title: title,
       actions: [
         TextButton(
-          onPressed: () => nav.pop(),
+          onPressed: () {
+            MioHaptics.selection();
+            nav.pop();
+          },
           child: Text(okText),
         ),
       ],
@@ -113,12 +123,20 @@ Future<bool> showMioConfirm(
           ),
           actions: [
             TextButton(
-              onPressed: () => nav.pop(),
+              onPressed: () {
+                MioHaptics.selection();
+                nav.pop();
+              },
               child: Text(cancelText),
             ),
             FilledButton(
               onPressed: () {
                 result = true;
+                if (destructive) {
+                  MioHaptics.warning();
+                } else {
+                  MioHaptics.confirm();
+                }
                 nav.pop();
               },
               child: Text(confirmText),

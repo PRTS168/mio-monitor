@@ -4,6 +4,7 @@ import 'package:prism_ui/icons/glyph_icon.dart';
 
 import '../state/mio_store.dart';
 import '../ui/icons/app_glyphs.dart';
+import '../ui/mio_fonts.dart';
 import '../ui/mio_list_item.dart';
 import '../ui/mio_overlays.dart';
 import '../ui/mio_widgets.dart';
@@ -57,8 +58,8 @@ class SettingsPage extends StatelessWidget {
             MioListItem.open(
               leading: const GlyphIcon(AppGlyphs.palette),
               title: const Text('主题与外观'),
-              subtitle: const Text('明暗模式 · 种子配色 · 液态玻璃质感 · 切页与返回动效'),
-              trailing: mioChoiceTrailing(context, ''),
+              subtitle: const Text('明暗模式 · 种子配色\n字体样式 · 液态玻璃 · 触感'),
+              trailing: mioChoiceTrailing(context, mioFontOf(store.fontStyle).name),
               builder: (context) => ThemePage(store: store),
             ),
             MioListItem.toggle(
@@ -123,7 +124,7 @@ class SettingsPage extends StatelessWidget {
             MioListItem(
               leading: const GlyphIcon(AppGlyphs.bolt),
               title: const Text('一键提权检测'),
-              subtitle: const Text('自动检测 Root 或 Shizuku 并发起授权'),
+              subtitle: const Text('自动检测 Root / Shizuku 并授权'),
               trailing: mioChoiceTrailing(context, '检测'),
               onTap: () async {
                 final msg = await store.oneClickAuth();

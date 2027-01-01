@@ -13,6 +13,7 @@ import 'pages/settings_page.dart';
 import 'pages/thermal_page.dart';
 import 'shell/mio_shell.dart';
 import 'state/mio_store.dart';
+import 'ui/mio_haptics.dart';
 import 'ui/mio_overlays.dart';
 import 'ui/mio_widgets.dart';
 
@@ -101,6 +102,9 @@ class _MioAppState extends State<MioApp> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final store = widget.store;
+    // Keep the haptic vocabulary in sync before the first frame and on every
+    // preference change (font, glass, haptics all flow through the store).
+    MioHaptics.enabled = store.hapticFeedback;
     return PrismApp(
       navigatorKey: mioRootNavigatorKey,
       title: 'Mio Monitor',

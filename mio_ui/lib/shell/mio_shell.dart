@@ -3,7 +3,6 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:prism_ui/icons/glyph.dart';
@@ -12,6 +11,7 @@ import '../bridge/mio_bridge.dart';
 import '../state/mio_store.dart';
 import '../ui/icons/app_glyphs.dart';
 import '../ui/icons/mio_glyphs.dart';
+import '../ui/mio_haptics.dart';
 import '../ui/mio_overlays.dart';
 
 /// Reference branch main tabs: 仪表盘 / CPU / GPU / 电池 / 温度 (5 fixed dock items).
@@ -100,8 +100,16 @@ class _MioShellState extends State<MioShell> {
 
   void _handleToTab(int index) {
     if (index == widget.controller.index) return;
-    HapticFeedback.selectionClick();
     widget.controller.goTo(index);
+  }
+
+  /// NavigationDock already ticks on every index change; NavigationBar and
+  /// NavigationSidebar rows are bare GestureDetectors, so they get the tick
+  /// from Mio's unified haptic vocabulary instead.
+  void _handleToTabTicked(int index) {
+    if (index == widget.controller.index) return;
+    MioHaptics.selection();
+    _handleToTab(index);
   }
 
   Widget _buildGlobalBar(BuildContext context) {
@@ -129,10 +137,7 @@ class _MioShellState extends State<MioShell> {
             data: IconButtonData(
               glyph: AppGlyphs.settings,
               tooltip: '设置',
-              onPressed: () {
-                HapticFeedback.selectionClick();
-                widget.onOpenSettings();
-              },
+              onPressed: widget.onOpenSettings,
             ),
           ),
           const SizedBox(width: 6),
@@ -229,7 +234,7 @@ class _MioShellState extends State<MioShell> {
                         child: NavigationBar(
                           destinations: destinations,
                           selectedIndex: current,
-                          onDestinationSelected: _handleToTab,
+                          onDestinationSelected: _handleToTabTicked,
                         ),
                       ),
                     ),
@@ -242,9 +247,9 @@ class _MioShellState extends State<MioShell> {
                     destinations: destinations,
                     selectedIndex: current,
                     expanded: store.sidebarExpanded,
-                    onSelected: _handleToTab,
+                    onSelected: _handleToTabTicked,
                     onToggle: () {
-                      HapticFeedback.selectionClick();
+                      MioHaptics.toggle();
                       store.setPref('sidebarExpanded', !store.sidebarExpanded);
                     },
                   ),
@@ -431,10 +436,7 @@ class _PrivBadgePill extends StatelessWidget {
       targetBuilder: (open) => PressSurface(
         fill: label == '免提权' ? scheme.onSurface.opacity10 : dot.opacity15,
         shape: AppShape.all(18),
-        onPressed: () {
-          HapticFeedback.selectionClick();
-          open();
-        },
+        onPressed: open,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
           child: Row(

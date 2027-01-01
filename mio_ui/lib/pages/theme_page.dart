@@ -5,6 +5,8 @@ import 'package:prism_ui/prism_ui.dart';
 
 import '../state/mio_store.dart';
 import '../ui/icons/app_glyphs.dart';
+import '../ui/mio_fonts.dart';
+import '../ui/mio_haptics.dart';
 import '../ui/mio_list_item.dart';
 import '../ui/mio_overlays.dart';
 import '../ui/mio_widgets.dart';
@@ -48,7 +50,7 @@ class ThemePage extends StatelessWidget {
           glyph: AppGlyphs.reset,
           tooltip: '恢复默认外观',
           onPressed: () async {
-            final ok = await showMioConfirm('恢复默认外观', '将重置主题模式、种子色、纯黑、液态玻璃、底栏与切页动画为默认值，确定继续吗？', confirmText: '恢复默认');
+            final ok = await showMioConfirm('恢复默认外观', '将重置主题模式、种子色、纯黑、液态玻璃、字体样式、震动反馈、底栏与切页动画为默认值，确定继续吗？', confirmText: '恢复默认');
             if (!ok) return;
             await store.setPref('themeMode', 'system');
             await store.setPref('seedColor', -13931344);
@@ -60,6 +62,10 @@ class ThemePage extends StatelessWidget {
             await store.setPref('reduceMotion', false);
             await store.setPref('customTextScale', false);
             await store.setPref('textScale', 1.0);
+            await store.setPref('fontStyle', kMioDefaultFontStyle);
+            await store.setPref('hapticFeedback', true);
+            MioHaptics.enabled = true;
+            MioHaptics.success();
             showMioBanner('已恢复默认外观', level: BannerLevel.success);
           },
         ),
@@ -199,19 +205,33 @@ class ThemePage extends StatelessWidget {
               onChanged: (v) => store.setPref('reduceMotion', v),
             ),
             MioListItem.toggle(
+              title: const Text('震动反馈'),
+              subtitle: const Text('切页、开关、滑块与刷新触感'),
+              value: store.hapticFeedback,
+              onChanged: (v) {
+                store.setPref('hapticFeedback', v);
+                MioHaptics.enabled = v;
+                if (v) MioHaptics.selection();
+              },
+            ),
+            MioListItem.toggle(
               title: const Text('显示角色立绘'),
-              subtitle: const Text('在各监控页标题卡片展示 Mio 原创角色插画'),
+              subtitle: const Text('监控页标题卡展示原创插画'),
               value: store.showArtwork,
               onChanged: (v) => store.setPref('showArtwork', v),
             ),
             MioListItem.toggle(
               title: const Text('展开宽屏侧边栏'),
-              subtitle: const Text('平板/桌面宽屏布局下默认展开文字导航标签'),
+              subtitle: const Text('宽屏下默认展开导航文字'),
               value: store.sidebarExpanded,
               onChanged: (v) => store.setPref('sidebarExpanded', v),
             ),
           ]),
         ),
+
+        const SizedBox(height: infoSectionSpacing),
+
+        _FontSection(store: store),
 
         const SizedBox(height: infoSectionSpacing),
 
@@ -635,6 +655,99 @@ class _CustomColorPickerState extends State<_CustomColorPicker> {
             max: max,
             label: valueText,
             onChanged: onChanged,
+            onChangeEnd: (_) => MioHaptics.selection(),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _FontSection extends StatelessWidget {
+  const _FontSection({required this.store});
+
+  final MioStore store;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    final currentId = mioFontStyleId(store.fontStyle);
+    return InfoSection(
+      info: const Info(label: '字体样式', glyph: AppGlyphs.font),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          generateGroup([
+            for (final option in mioFontOptions)
+              Builder(
+                builder: (context) {
+                  final selected = option.id == currentId;
+                  return MioListItem(
+                    title: Text(
+                      option.name,
+                      style: mioFontPreviewStyle(
+                        context,
+                        option,
+                        size: 16,
+                        weight: selected ? FontWeight.w600 : FontWeight.w500,
+                        height: 1.25,
+                      ).copyWith(
+                        color: selected ? scheme.primary : scheme.onSurface,
+                      ),
+                    ),
+                    subtitle: Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        spacing: 3,
+                        children: [
+                          Text(
+                            option.sample,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: mioFontPreviewStyle(
+                              context,
+                              option,
+                              size: 14,
+                              weight: FontWeight.w400,
+                              height: 1.3,
+                            ).copyWith(
+                              color: selected
+                                  ? scheme.onSurface
+                                  : scheme.onSurfaceVariant,
+                            ),
+                          ),
+                          Text(
+                            option.subtitle,
+                            style: AppTextStyle.caption1.of(context)
+                                .copyWith(color: scheme.onSurfaceVariant),
+                          ),
+                        ],
+                      ),
+                    ),
+                    trailing: AnimatedOpacity(
+                      opacity: selected ? 1 : 0,
+                      duration: const Duration(milliseconds: 180),
+                      curve: Curves.easeOut,
+                      child: GlyphIcon(
+                        AppGlyphs.check,
+                        size: 20,
+                        color: scheme.primary,
+                      ),
+                    ),
+                    onTap: () => store.setPref('fontStyle', option.id),
+                  );
+                },
+              ),
+          ]),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+            child: Text(
+              '字体均已离线内置（SIL OFL 1.1），切换即时生效并随主题平滑交叉淡化。',
+              style: AppTextStyle.caption1.of(context)
+                  .copyWith(color: scheme.onSurfaceVariant),
+            ),
           ),
         ],
       ),
@@ -653,6 +766,7 @@ class _TextScaleSection extends StatefulWidget {
 
 class _TextScaleSectionState extends State<_TextScaleSection> {
   double? _draft;
+  int? _scaleStep;
 
   @override
   Widget build(BuildContext context) {
@@ -717,9 +831,20 @@ class _TextScaleSectionState extends State<_TextScaleSection> {
                   max: 1.4,
                   divisions: 12,
                   label: percent,
-                  onChanged: (v) => setState(() => _draft = v),
+                  onChanged: (v) {
+                    final step = ((v - 0.8) / 0.05).round();
+                    if (step != _scaleStep) {
+                      _scaleStep = step;
+                      MioHaptics.selection();
+                    }
+                    setState(() => _draft = v);
+                  },
                   onChangeEnd: (v) {
-                    setState(() => _draft = null);
+                    MioHaptics.selection();
+                    setState(() {
+                      _draft = null;
+                      _scaleStep = null;
+                    });
                     store.setPref('textScale', double.parse(v.toStringAsFixed(2)));
                   },
                 ),

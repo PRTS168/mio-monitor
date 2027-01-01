@@ -289,4 +289,40 @@ void main() {
 
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('Theme page lets the user pick a bundled font style', (tester) async {
+    tester.view.physicalSize = const Size(420, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final store = _demoStore();
+    addTearDown(store.dispose);
+
+    await tester.pumpWidget(MioApp(store: store));
+    await _pumpSettled(tester);
+    await tester.tap(find.byTooltip('设置').last, warnIfMissed: false);
+    await _pumpSettled(tester, 5);
+    await tester.tap(find.text('主题与外观').last, warnIfMissed: false);
+    await _pumpSettled(tester, 6);
+    expect(find.text('外观模式'), findsWidgets);
+
+    final scrollable = find.byType(Scrollable).first;
+    await tester.scrollUntilVisible(
+      find.text('思源宋体'),
+      420,
+      scrollable: scrollable,
+      maxScrolls: 40,
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('字体样式'), findsOneWidget);
+    expect(find.text('思源黑体'), findsWidgets);
+    expect(find.text('系统默认'), findsWidgets);
+
+    await tester.tap(find.text('思源宋体'), warnIfMissed: false);
+    await _pumpSettled(tester, 5);
+    expect(store.fontStyle, 'serif');
+    final theme = Theme.of(tester.element(find.text('字体样式')));
+    expect(theme.bodyTextStyle.fontFamily, 'MioNotoSerifSC');
+    expect(tester.takeException(), isNull);
+  });
 }

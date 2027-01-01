@@ -1,4 +1,3 @@
-import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/glyph_icon.dart';
 import 'package:prism_ui/prism_ui.dart';
@@ -7,12 +6,13 @@ import 'package:prism_ui/icons/glyph.dart';
 import '../state/mio_store.dart';
 import '../ui/icons/app_glyphs.dart';
 import '../ui/icons/mio_glyphs.dart';
+import '../ui/mio_haptics.dart';
 import '../ui/mio_overlays.dart';
 import '../ui/mio_widgets.dart';
 
 /// Opens the onboarding / privilege & keep-alive guide as a native snap sheet.
 Future<void> showMioOnboardingSheet(BuildContext context, MioStore store) {
-  HapticFeedback.selectionClick();
+  MioHaptics.selection();
   return showSnapSheet<void>(
     context,
     builder: (sheetContext, scrollController) {

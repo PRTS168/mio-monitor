@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart' show Color;
 import 'package:prism_ui/prism_ui.dart';
 
 import '../bridge/mio_bridge.dart';
+import '../ui/mio_fonts.dart';
 
 /// Single source of truth for telemetry frames, preferences, remote devices
 /// and the local monitoring agent, bridged to Kotlin over Method/EventChannel.
@@ -54,6 +55,8 @@ class MioStore extends ChangeNotifier {
         'textScale': 1.0,
         'onboardDone': false,
         'sidebarExpanded': false,
+        'fontStyle': kMioDefaultFontStyle,
+        'hapticFeedback': true,
       };
 
   Future<void> init() async {
@@ -150,6 +153,8 @@ class MioStore extends ChangeNotifier {
   double get textScale => (asDouble(prefs['textScale']) ?? 1.0).clamp(0.8, 1.4);
   bool get onboardDone => asBool(prefs['onboardDone']);
   bool get sidebarExpanded => asBool(prefs['sidebarExpanded']);
+  String get fontStyle => mioFontStyleId(prefs['fontStyle']?.toString());
+  bool get hapticFeedback => asBool(prefs['hapticFeedback'], true);
 
   Future<void> setPref(String key, dynamic value) async {
     var sendValue = value;
@@ -556,9 +561,10 @@ ThemeData mioThemeDataOf(
   final seed = store.seedColorRaw;
   final style = store.colorStyle;
   final oled = (forcePureBlack ?? store.pureBlack) && brightness == Brightness.dark;
+  final font = mioFontOf(store.fontStyle);
   // Rebuilding every telemetry tick used to re-run HCT seed generation in
   // ColorScheme.fromSeed twice per second; memoize the derived ThemeData.
-  final key = '$brightness|$seed|$style|$oled';
+  final key = '$brightness|$seed|$style|$oled|${font.id}';
   final cached = _mioThemeDataCache[key];
   if (cached != null) return cached;
   final scheme = ColorScheme.fromSeed(
@@ -575,6 +581,8 @@ ThemeData mioThemeDataOf(
   final data = ThemeData(
     colorScheme: themed,
     brightness: brightness,
+    fontFamily: font.family,
+    fontFamilyFallback: font.fallback,
     scaffoldBackgroundColor:
         oled ? const Color(0xFF000000) : themed.surfaceContainer,
   );

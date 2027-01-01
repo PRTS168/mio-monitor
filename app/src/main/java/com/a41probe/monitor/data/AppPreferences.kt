@@ -47,6 +47,8 @@ object AppPreferences {
         m["textScale"] = sp.getFloat("textScale", 1.0f).toDouble()
         m["onboardDone"] = sp.getBoolean("onboardDone", legacyOnboard)
         m["sidebarExpanded"] = sp.getBoolean("sidebarExpanded", false)
+        m["fontStyle"] = sp.getString("fontStyle", "sans") ?: "sans"
+        m["hapticFeedback"] = sp.getBoolean("hapticFeedback", true)
         cache = m
         return m
     }
@@ -112,6 +114,8 @@ object AppPreferences {
             "textScale" -> 1.0
             "onboardDone" -> false
             "sidebarExpanded" -> false
+            "fontStyle" -> "sans"
+            "hapticFeedback" -> true
             else -> false
         }
         when (def) {

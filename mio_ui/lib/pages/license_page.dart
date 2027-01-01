@@ -39,12 +39,14 @@ class _LicensePageState extends State<LicensePage> {
     final gpl = await _tryLoad(const ['assets/licenses/GPL-3.0.txt', 'packages/mio_ui/assets/licenses/GPL-3.0.txt']);
     final notice = await _tryLoad(const ['assets/licenses/NOTICE.txt', 'packages/mio_ui/assets/licenses/NOTICE.txt']);
     final third = await _tryLoad(const ['assets/licenses/THIRD_PARTY_NOTICES.md', 'packages/mio_ui/assets/licenses/THIRD_PARTY_NOTICES.md']);
+    final fonts = await _tryLoad(const ['assets/licenses/FONTS-OFL.txt', 'packages/mio_ui/assets/licenses/FONTS-OFL.txt']);
     if (mounted) {
       setState(() {
         _licenseText = [
           if (notice.isNotEmpty) notice,
           if (third.isNotEmpty) third,
           if (gpl.isNotEmpty) '=== GNU GENERAL PUBLIC LICENSE v3.0 ===\n\n$gpl',
+          if (fonts.isNotEmpty) '=== BUNDLED FONTS · SIL OPEN FONT LICENSE 1.1 ===\n\n$fonts',
         ].join('\n\n');
         _loading = false;
       });
@@ -60,7 +62,7 @@ class _LicensePageState extends State<LicensePage> {
       children: [
         SectionCard(
           title: '许可证说明',
-          subtitle: 'GNU General Public License v3.0',
+          subtitle: 'GNU General Public License v3.0 · 字体 SIL OFL 1.1',
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -73,6 +75,7 @@ class _LicensePageState extends State<LicensePage> {
               const InfoRow(label: 'prism_ui 许可证', value: 'GPL-3.0'),
               const InfoRow(label: 'FlClash 上游', value: 'GPL-3.0'),
               const InfoRow(label: '原 Mio Monitor', value: 'MIT'),
+              const InfoRow(label: '内置字体', value: 'SIL OFL 1.1'),
             ],
           ),
         ),

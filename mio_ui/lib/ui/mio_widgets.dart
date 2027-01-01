@@ -1,7 +1,5 @@
 import 'dart:math' as math;
 
-import 'package:flutter/services.dart';
-
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/glyph.dart';
 import 'package:prism_ui/icons/glyph_icon.dart';
@@ -10,6 +8,7 @@ import 'package:prism_ui/prism_ui.dart';
 import '../bridge/mio_bridge.dart';
 import '../state/mio_store.dart';
 import 'icons/app_glyphs.dart';
+import 'mio_haptics.dart';
 
 /// Fixed-height wrapper around original prism_ui LineChart.
 ///
@@ -129,10 +128,7 @@ class _MioPageScaffoldState extends State<MioPageScaffold> {
             data: IconButtonData(
               glyph: AppGlyphs.arrowBack,
               tooltip: UiLocalizations.of(context).back,
-              onPressed: () {
-                HapticFeedback.selectionClick();
-                Navigator.of(context).maybePop();
-              },
+              onPressed: () => Navigator.of(context).maybePop(),
             ),
           ),
         ),
@@ -171,8 +167,11 @@ class _MioPageScaffoldState extends State<MioPageScaffold> {
                 bottom: widget.bottom + context.bottomInset,
               ),
               semanticChildCount: widget.children.length,
-              onRefresh: widget.onRefresh,
-              onArmed: () => HapticFeedback.selectionClick(),
+              onRefresh: () async {
+                await widget.onRefresh!();
+                MioHaptics.success();
+              },
+              onArmed: MioHaptics.refresh,
               refreshing: widget.store.refreshing,
               label: '下拉刷新',
               refreshingLabel: '正在刷新硬件数据…',

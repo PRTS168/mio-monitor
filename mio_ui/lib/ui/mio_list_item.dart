@@ -1,8 +1,9 @@
-import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/glyph_icon.dart';
 import 'package:prism_ui/icons/glyphs.dart';
 import 'package:prism_ui/prism_ui.dart';
+
+import 'mio_haptics.dart';
 
 /// FlClash-style grouped list row built directly on prism_ui primitives.
 ///
@@ -312,7 +313,6 @@ class MioListItem<T> extends StatelessWidget {
           trailing: chevronTrailing,
           trailingInset: _chevronInset,
           onTap: () {
-            HapticFeedback.selectionClick();
             showNestedExtend<dynamic>(
               context,
               forceFull: true,
@@ -337,13 +337,24 @@ class MioListItem<T> extends StatelessWidget {
     }
 
     if (_isToggle) {
+      // Tapping the row goes through the row PressSurface (which already plays
+      // prism_ui's tap feedback); the inner Switch is a bare GestureDetector,
+      // so it gets an explicit lightImpact tick from MioHaptics.
       return _buildRow(
         context,
         position: position,
         onTap: onToggleChanged == null
             ? null
             : () => onToggleChanged!(!_value),
-        trailing: Switch(value: _value, onChanged: onToggleChanged),
+        trailing: Switch(
+          value: _value,
+          onChanged: onToggleChanged == null
+              ? null
+              : (v) {
+                  MioHaptics.toggle();
+                  onToggleChanged!(v);
+                },
+        ),
       );
     }
 
@@ -357,24 +368,14 @@ class MioListItem<T> extends StatelessWidget {
         context,
         position: position,
         trailingInset: 8,
-        onTap: onPick == null
-            ? null
-            : () {
-                HapticFeedback.selectionClick();
-                openMenu?.call();
-              },
+        onTap: onPick == null ? null : () => openMenu?.call(),
         trailing: PopupAnchor(
           bare: true,
           targetBuilder: (open) {
             openMenu = open;
             return _OptionsValueCapsule(
               label: currentLabel,
-              onPressed: onPick == null
-                  ? null
-                  : () {
-                      HapticFeedback.selectionClick();
-                      open();
-                    },
+              onPressed: onPick == null ? null : open,
             );
           },
           popupBuilder: (_) => PopupMenu(
@@ -386,7 +387,10 @@ class MioListItem<T> extends StatelessWidget {
                   section: _sectionStarts.contains(option)
                       ? const PopupMenuSection()
                       : null,
-                  onPressed: () => onPick!(option),
+                  onPressed: () {
+                    MioHaptics.selection();
+                    onPick!(option);
+                  },
                 ),
             ],
           ),
@@ -424,12 +428,7 @@ class MioListItem<T> extends StatelessWidget {
       context,
       position: position,
       trailing: trailing,
-      onTap: onTap == null
-          ? null
-          : () {
-              HapticFeedback.selectionClick();
-              onTap!();
-            },
+      onTap: onTap,
     );
   }
 }
